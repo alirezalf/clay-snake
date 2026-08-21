@@ -204,20 +204,7 @@ function setPathBlocked(snake: Point[]): void {
   }
 }
 
-/**
- * Build blocked set for tail-reachability check on a simulated snake.
- * Blocks all body EXCEPT the tail (we want to reach it, and it will move).
- * Head is included in blocked (it's now body for the next step).
- */
-function setSimBlocked(snake: Point[]): void {
-  _blocked.fill(0);
-  // Block head (index 0) — it's body now
-  _blocked[cellIdx(snake[0].x, snake[0].y)] = 1;
-  // Block body 1..N-2 (exclude tail at N-1)
-  for (let i = 1; i < snake.length - 1; i++) {
-    _blocked[cellIdx(snake[i].x, snake[i].y)] = 1;
-  }
-}
+
 
 /**
  * Core AI — 3-step graph search algorithm:
@@ -246,36 +233,41 @@ function aiFindDirection(state: GameState): Direction {
   if (validMoves.length === 0) return direction;
   if (validMoves.length === 1) return validMoves[0].dir;
 
-  // ── Step 1: BFS to food + simulate + check tail reachability ──
+  // ── Step 1: BFS shortest path to food, then verify safety ──
+  // Safety = after taking this step, the head can still reach the tail.
+  // This is checked by a one-step simulation.
   setPathBlocked(snake);
   const pathToFood = bfsPath(head.x, head.y, food.x, food.y);
 
   if (pathToFood && pathToFood.length >= 2) {
-    // The first step after head is the direction we'd move
     const firstStep = pathToFood[1];
-    // Verify firstStep is one of our valid moves
     const firstMove = validMoves.find(
       (m) => m.nx === firstStep.x && m.ny === firstStep.y
     );
 
     if (firstMove) {
-      // Simulate: walk the entire path, growing when eating food
-      const simSnake: Point[] = snake.map((p) => ({ x: p.x, y: p.y }));
-      for (let pi = 1; pi < pathToFood.length; pi++) {
-        const pt = pathToFood[pi];
-        const ateFood = pt.x === food.x && pt.y === food.y;
-        simSnake.unshift({ x: pt.x, y: pt.y });
-        if (!ateFood) simSnake.pop();
+      // One-step simulation: what does the snake look like after this move?
+      const willEat = firstStep.x === food.x && firstStep.y === food.y;
+      // New snake: [newHead, old_head, body_1..body_{N-2}] (tail removed if not eating)
+      // We need to check: can newHead reach the new tail through the new body?
+      // Blocked cells for this check: old_head, body_1..body_{N-2} (if not eating) or body_{N-1} (if eating)
+      _blocked.fill(0);
+      // Block the body that remains after the move (index 1..N-1 of simSnake = index 0..N-2 of current snake)
+      for (let i = 0; i < snake.length - 1; i++) {
+        _blocked[cellIdx(snake[i].x, snake[i].y)] = 1;
       }
-
-      // After simulation: check if head can reach tail
-      setSimBlocked(simSnake);
-      const simTail = simSnake[simSnake.length - 1];
-      // Don't block tail — we want to reach it, and it moves away
+      // If eating food, tail stays → it's also an obstacle. Don't unblock anything.
+      // If NOT eating, tail moves away → unblock it.
+      if (!willEat) {
+        _blocked[cellIdx(tail.x, tail.y)] = 0;
+      }
+      // The start cell (newHead) must be free — it's where BFS starts.
+      _blocked[cellIdx(firstStep.x, firstStep.y)] = 0;
+      // The target cell (new tail) must be free — it's where BFS targets.
+      const simTail = willEat ? tail : snake[snake.length - 2];
       _blocked[cellIdx(simTail.x, simTail.y)] = 0;
 
-      if (bfsPath(simSnake[0].x, simSnake[0].y, simTail.x, simTail.y) !== null) {
-        // Safe! Follow the shortest path to food
+      if (bfsPath(firstStep.x, firstStep.y, simTail.x, simTail.y) !== null) {
         return firstMove.dir;
       }
     }
@@ -293,22 +285,26 @@ function aiFindDirection(state: GameState): Direction {
     if (firstMove) return firstMove.dir;
   }
 
-  // ── Step 3: No path to tail — flood-fill, prefer远离 food ──
+  // ── Step 3: No safe path — flood-fill, prefer more space & closer to food ──
   let bestDir = validMoves[0].dir;
   let bestScore = -Infinity;
 
   for (const mv of validMoves) {
-    // Flood-fill from this position
-    // Build blocked: body[1..N-1] except tail + old head
+    // After this move, the new snake body = [newHead, snake[0]..snake[N-2]]
+    // Tail (snake[N-1]) moves away unless we're eating food
+    const willEat = mv.nx === food.x && mv.ny === food.y;
     _blocked.fill(0);
-    for (let i = 1; i < snake.length - 1; i++) {
+    for (let i = 0; i < snake.length - 1; i++) {
       _blocked[cellIdx(snake[i].x, snake[i].y)] = 1;
     }
-    _blocked[cellIdx(head.x, head.y)] = 1; // old head becomes body
+    if (!willEat) {
+      _blocked[cellIdx(tail.x, tail.y)] = 0; // tail moves away
+    }
+    _blocked[cellIdx(mv.nx, mv.ny)] = 0; // new head (flood-fill start)
 
     const space = floodFillCount(mv.nx, mv.ny);
     const distToFood = Math.abs(mv.nx - food.x) + Math.abs(mv.ny - food.y);
-    // Prefer more space AND远离 food (to free up space near tail)
+    // Prefer more space AND closer to food
     const score = space * 100 - distToFood;
     if (score > bestScore) {
       bestScore = score;
