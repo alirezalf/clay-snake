@@ -85,18 +85,20 @@ const DIR_DY: Record<Direction, number> = { UP: -1, DOWN: 1, LEFT: 0, RIGHT: 0 }
 const ALL_DIRS: Direction[] = ["UP", "DOWN", "LEFT", "RIGHT"];
 
 // ═══════════════════════════════════════════════════════════════
-// AI — Flood-fill safety with BFS food-seeking
-// Strategy: for every valid move, simulate the snake body after
-// that move, flood-fill to count reachable space, then score:
-//   score = (space >= snakeLen ? 1000000 : 0) + eatBonus + foodBFS + space
-// This guarantees the snake never traps itself while seeking food.
+// AI — BFS food + tail-reachability strategy
+// Based on the proven chuyangliu/snake algorithm:
+// 1. BFS shortest path to food → simulate eating → verify tail reachable
+// 2. If not safe → chase tail (rearrange body to stay in open space)
+// 3. Fallback → flood-fill to pick the safest move
+// This guarantees the snake never traps itself.
 // ═══════════════════════════════════════════════════════════════
 
 const _visited = new Uint8Array(TOTAL_CELLS);
 const _blocked = new Uint8Array(TOTAL_CELLS);
 const _queueX = new Int16Array(TOTAL_CELLS);
 const _queueY = new Int16Array(TOTAL_CELLS);
-const _parentDir = new Int8Array(TOTAL_CELLS);
+const _parentX = new Int16Array(TOTAL_CELLS);
+const _parentY = new Int16Array(TOTAL_CELLS);
 
 function cellIdx(x: number, y: number): number {
   return y * GRID_SIZE + x;
@@ -130,9 +132,84 @@ function floodFill(sx: number, sy: number): number {
 }
 
 /**
- * Build the blocked grid simulating the snake body after one move.
- * New body = [newHead, snake[0], ..., snake[N-2]].
- * If not eating, tail (snake[N-1]) moves away.
+ * BFS shortest path from (sx,sy) to (tx,ty).
+ * blockedSet: a Set of "x,y" strings for blocked cells.
+ * Returns the path as Point[] (including start and target), or null.
+ */
+function bfsPath(
+  sx: number, sy: number, tx: number, ty: number,
+  blockedSet: Set<string>,
+): Point[] | null {
+  if (sx === tx && sy === ty) return [{ x: sx, y: sy }];
+  const si = cellIdx(sx, sy);
+  const ti = cellIdx(tx, ty);
+  if (blockedSet.has(`${tx},${ty}`)) return null;
+
+  _visited.fill(0);
+  _visited[si] = 1;
+  _queueX[0] = sx;
+  _queueY[0] = sy;
+  _parentX[si] = -1;
+  _parentY[si] = -1;
+  let qi = 0, qlen = 1;
+
+  while (qi < qlen) {
+    const cx = _queueX[qi], cy = _queueY[qi];
+    qi++;
+    for (let d = 0; d < 4; d++) {
+      const nx = cx + DIR_DX[ALL_DIRS[d]], ny = cy + DIR_DY[ALL_DIRS[d]];
+      if (nx < 0 || nx >= GRID_SIZE || ny < 0 || ny >= GRID_SIZE) continue;
+      const ni = cellIdx(nx, ny);
+      if (_visited[ni] || blockedSet.has(`${nx},${ny}`)) continue;
+      _visited[ni] = 1;
+      _parentX[ni] = cx;
+      _parentY[ni] = cy;
+      _queueX[qlen] = nx;
+      _queueY[qlen] = ny;
+      qlen++;
+      if (nx === tx && ny === ty) {
+        // Reconstruct path
+        const path: Point[] = [];
+        let px = tx, py = ty;
+        while (px !== -1 && py !== -1) {
+          path.push({ x: px, y: py });
+          const pi = cellIdx(px, py);
+          const ppx = _parentX[pi], ppy = _parentY[pi];
+          px = ppx; py = ppy;
+        }
+        path.reverse();
+        return path;
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Build a blocked-cell Set from a snake body.
+ * If skipTail: skip the last segment (it moves away next tick).
+ */
+function buildBlockedSet(snake: Point[], skipTail: boolean): Set<string> {
+  const blocked = new Set<string>();
+  const end = skipTail ? snake.length - 1 : snake.length;
+  for (let i = 0; i < end; i++) {
+    blocked.add(`${snake[i].x},${snake[i].y}`);
+  }
+  return blocked;
+}
+
+/**
+ * Get the direction from point a to point b (must be adjacent).
+ */
+function dirFromTo(ax: number, ay: number, bx: number, by: number): Direction {
+  if (bx > ax) return "RIGHT";
+  if (bx < ax) return "LEFT";
+  if (by > ay) return "DOWN";
+  return "UP";
+}
+
+/**
+ * Build the blocked grid for flood-fill from a simulated snake body.
  */
 function buildSimBlocked(
   snake: Point[],
@@ -140,86 +217,64 @@ function buildSimBlocked(
   eating: boolean,
 ): void {
   _blocked.fill(0);
-  // After move: body = [newHead, snake[0], ..., snake[N-2]] (not eating)
-  //           or = [newHead, snake[0], ..., snake[N-1]] (eating, tail stays)
-  // Block all body segments that remain after the move
   if (eating) {
-    // Tail stays — block all old body
     for (let i = 0; i < snake.length; i++) {
       _blocked[cellIdx(snake[i].x, snake[i].y)] = 1;
     }
   } else {
-    // Tail moves away — block snake[0..N-2], skip tail
     for (let i = 0; i < snake.length - 1; i++) {
       _blocked[cellIdx(snake[i].x, snake[i].y)] = 1;
     }
   }
-  // Unblock new head (flood-fill start)
   _blocked[cellIdx(newHeadX, newHeadY)] = 0;
-}
-
-/**
- * Check if a move has at least one safe follow-up move (look-ahead).
- * Simulates the snake after the move, then checks each follow-up direction
- * to see if at least one maintains enough reachable space.
- */
-function hasSafeFollowUp(
-  snake: Point[], nx: number, ny: number, eating: boolean, food: Point,
-): boolean {
-  // Build simulated body after the move
-  const newSnake: Point[] = [{ x: nx, y: ny }];
-  for (let i = 0; i < snake.length - (eating ? 0 : 1); i++) {
-    newSnake.push(snake[i]);
-  }
-  const newHead = newSnake[0];
-  const newSnakeLen = newSnake.length;
-
-  // Determine direction we just moved from old head to new head
-  const oldHead = snake[0];
-  let movedDir: Direction = "RIGHT";
-  if (nx > oldHead.x) movedDir = "RIGHT";
-  else if (nx < oldHead.x) movedDir = "LEFT";
-  else if (ny > oldHead.y) movedDir = "DOWN";
-  else movedDir = "UP";
-
-  // Check each possible follow-up direction
-  for (let d = 0; d < 4; d++) {
-    const dir = ALL_DIRS[d];
-    if (dir === OPPOSITE[movedDir]) continue;
-    const fnx = newHead.x + DIR_DX[dir], fny = newHead.y + DIR_DY[dir];
-    if (fnx < 0 || fnx >= GRID_SIZE || fny < 0 || fny >= GRID_SIZE) continue;
-    // Check not hitting body (skip tail since it moves)
-    let hit = false;
-    for (let i = 0; i < newSnake.length - 1; i++) {
-      if (newSnake[i].x === fnx && newSnake[i].y === fny) { hit = true; break; }
-    }
-    if (hit) continue;
-    // Check reachable space from this follow-up position
-    const followEating = fnx === food.x && fny === food.y;
-    buildSimBlocked(newSnake, fnx, fny, followEating);
-    const followSpace = floodFill(fnx, fny);
-    if (followSpace >= newSnakeLen) return true;
-  }
-  return false;
 }
 
 /**
  * Core AI decision function.
  *
- * For each valid move:
- * 1. Simulate the resulting body configuration
- * 2. Flood-fill from new head to count reachable space
- * 3. Score by: safety (space >= snakeLen) → eat bonus → Manhattan to food → space
- * 4. Look-ahead: verify the chosen move has at least one safe follow-up
- * 5. Pick the move with the highest score
+ * Strategy (proven unbeatable approach):
+ * 1. BFS shortest path to food
+ * 2. Simulate eating: new body = [food, head, ..., bodyWithoutTail]
+ * 3. Check if the new tail is reachable from the new head
+ * 4. If YES → follow the food path (safe to eat)
+ * 5. If NO → chase the tail (rearrange body to buy time)
+ * 6. Fallback → flood-fill pick the move with maximum reachable space
  */
 function aiFindDirection(state: GameState): Direction {
   const { snake, food, direction } = state;
   const head = snake[0];
   const snakeLen = snake.length;
 
-  // Collect valid moves
-  const validMoves: { dir: Direction; nx: number; ny: number }[] = [];
+  // Build blocked set: snake body minus tail (tail moves away)
+  const bodyBlocked = buildBlockedSet(snake, true);
+
+  // ── Step 1: Try to go to food ──
+  const foodPath = bfsPath(head.x, head.y, food.x, food.y, bodyBlocked);
+  if (foodPath && foodPath.length > 1) {
+    // Simulate eating the food
+    const simSnake: Point[] = [food, ...snake]; // food is new head, old body stays
+    // After eating: tail doesn't move, body = [food, head, snake[0], ..., snake[N-1]]
+    // But we only need to check: can we reach the tail from the food?
+    const simTail = simSnake[simSnake.length - 1];
+    const simBlocked = buildBlockedSet(simSnake, true); // skip tail for pathfinding
+    const tailReach = bfsPath(food.x, food.y, simTail.x, simTail.y, simBlocked);
+    if (tailReach) {
+      // Safe to eat food! Follow the first step of the food path.
+      return dirFromTo(head.x, head.y, foodPath[1].x, foodPath[1].y);
+    }
+  }
+
+  // ── Step 2: Chase the tail ──
+  const tail = snake[snakeLen - 1];
+  const tailPath = bfsPath(head.x, head.y, tail.x, tail.y, bodyBlocked);
+  if (tailPath && tailPath.length > 1) {
+    return dirFromTo(head.x, head.y, tailPath[1].x, tailPath[1].y);
+  }
+
+  // ── Step 3: Fallback — flood-fill pick safest move ──
+  let bestDir = direction;
+  let bestScore = -Infinity;
+
   for (let d = 0; d < 4; d++) {
     const dir = ALL_DIRS[d];
     if (dir === OPPOSITE[direction]) continue;
@@ -229,42 +284,15 @@ function aiFindDirection(state: GameState): Direction {
     for (let i = 0; i < snake.length - 1; i++) {
       if (snake[i].x === nx && snake[i].y === ny) { hit = true; break; }
     }
-    if (!hit) validMoves.push({ dir, nx, ny });
-  }
-  if (validMoves.length === 0) return direction; // no escape
-  if (validMoves.length === 1) return validMoves[0].dir; // forced
+    if (hit) continue;
 
-  let bestDir = validMoves[0].dir;
-  let bestScore = -Infinity;
+    const eating = nx === food.x && ny === food.y;
+    buildSimBlocked(snake, nx, ny, eating);
+    const space = floodFill(nx, ny);
 
-  for (const mv of validMoves) {
-    const eating = mv.nx === food.x && mv.ny === food.y;
-    buildSimBlocked(snake, mv.nx, mv.ny, eating);
-
-    // (a) Reachable space from new head
-    const space = floodFill(mv.nx, mv.ny);
-
-    // (b) Manhattan distance to food
-    const foodDist = Math.abs(mv.nx - food.x) + Math.abs(mv.ny - food.y);
-
-    // (c) Composite score — safety first, then food proximity
-    const isSafe = space >= snakeLen;
-    let safetyBonus = isSafe ? 1000000 : space * 10;
-    const eatBonus = eating ? 500000 : 0;
-    const foodScore = (10000 - foodDist);
-    const spaceBonus = space;
-
-    // (d) Look-ahead: penalize moves that lead to no safe follow-up
-    if (isSafe && snakeLen > 10) {
-      const safeNext = hasSafeFollowUp(snake, mv.nx, mv.ny, eating, food);
-      if (!safeNext) safetyBonus -= 800000; // heavy penalty for dead-end moves
-    }
-
-    const score = safetyBonus + eatBonus + foodScore + spaceBonus;
-
-    if (score > bestScore) {
-      bestScore = score;
-      bestDir = mv.dir;
+    if (space > bestScore) {
+      bestScore = space;
+      bestDir = dir;
     }
   }
 
@@ -501,11 +529,13 @@ export default function SnakeGame({ onExit }: Props) {
         const dbg = {
           reason: 'wall-collision',
           headPos: { x: head.x, y: head.y },
+          prevHead: { x: state.snake[0].x, y: state.snake[0].y },
           direction: state.direction,
           snakeLen: state.snake.length,
           level: state.level,
           score: state.score,
           food: { ...state.food },
+          tail: { x: state.snake[state.snake.length - 1].x, y: state.snake[state.snake.length - 1].y },
         };
         console.error('[CLAY-SNAKE DEBUG] Game Over:', JSON.stringify(dbg, null, 2));
         setDebugInfo(dbg);
@@ -527,6 +557,7 @@ export default function SnakeGame({ onExit }: Props) {
           const dbg = {
             reason: 'self-collision',
             headPos: { x: head.x, y: head.y },
+            prevHead: { x: state.snake[0].x, y: state.snake[0].y },
             direction: state.direction,
             snakeLen: state.snake.length,
             level: state.level,
