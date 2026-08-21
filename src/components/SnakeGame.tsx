@@ -140,16 +140,67 @@ function buildSimBlocked(
   eating: boolean,
 ): void {
   _blocked.fill(0);
-  // Block body cells after move: snake[0]..snake[N-2]
-  for (let i = 0; i < snake.length - 1; i++) {
-    _blocked[cellIdx(snake[i].x, snake[i].y)] = 1;
+  // After move: body = [newHead, snake[0], ..., snake[N-2]] (not eating)
+  //           or = [newHead, snake[0], ..., snake[N-1]] (eating, tail stays)
+  // Block all body segments that remain after the move
+  if (eating) {
+    // Tail stays — block all old body
+    for (let i = 0; i < snake.length; i++) {
+      _blocked[cellIdx(snake[i].x, snake[i].y)] = 1;
+    }
+  } else {
+    // Tail moves away — block snake[0..N-2], skip tail
+    for (let i = 0; i < snake.length - 1; i++) {
+      _blocked[cellIdx(snake[i].x, snake[i].y)] = 1;
+    }
   }
-  // If not eating, tail moves away — unblock it
-  if (!eating) {
-    _blocked[cellIdx(snake[snake.length - 1].x, snake[snake.length - 1].y)] = 0;
-  }
-  // Unblock new head (flood-fill / BFS start)
+  // Unblock new head (flood-fill start)
   _blocked[cellIdx(newHeadX, newHeadY)] = 0;
+}
+
+/**
+ * Check if a move has at least one safe follow-up move (look-ahead).
+ * Simulates the snake after the move, then checks each follow-up direction
+ * to see if at least one maintains enough reachable space.
+ */
+function hasSafeFollowUp(
+  snake: Point[], nx: number, ny: number, eating: boolean, food: Point,
+): boolean {
+  // Build simulated body after the move
+  const newSnake: Point[] = [{ x: nx, y: ny }];
+  for (let i = 0; i < snake.length - (eating ? 0 : 1); i++) {
+    newSnake.push(snake[i]);
+  }
+  const newHead = newSnake[0];
+  const newSnakeLen = newSnake.length;
+
+  // Determine direction we just moved from old head to new head
+  const oldHead = snake[0];
+  let movedDir: Direction = "RIGHT";
+  if (nx > oldHead.x) movedDir = "RIGHT";
+  else if (nx < oldHead.x) movedDir = "LEFT";
+  else if (ny > oldHead.y) movedDir = "DOWN";
+  else movedDir = "UP";
+
+  // Check each possible follow-up direction
+  for (let d = 0; d < 4; d++) {
+    const dir = ALL_DIRS[d];
+    if (dir === OPPOSITE[movedDir]) continue;
+    const fnx = newHead.x + DIR_DX[dir], fny = newHead.y + DIR_DY[dir];
+    if (fnx < 0 || fnx >= GRID_SIZE || fny < 0 || fny >= GRID_SIZE) continue;
+    // Check not hitting body (skip tail since it moves)
+    let hit = false;
+    for (let i = 0; i < newSnake.length - 1; i++) {
+      if (newSnake[i].x === fnx && newSnake[i].y === fny) { hit = true; break; }
+    }
+    if (hit) continue;
+    // Check reachable space from this follow-up position
+    const followEating = fnx === food.x && fny === food.y;
+    buildSimBlocked(newSnake, fnx, fny, followEating);
+    const followSpace = floodFill(fnx, fny);
+    if (followSpace >= newSnakeLen) return true;
+  }
+  return false;
 }
 
 /**
@@ -159,11 +210,13 @@ function buildSimBlocked(
  * 1. Simulate the resulting body configuration
  * 2. Flood-fill from new head to count reachable space
  * 3. Score by: safety (space >= snakeLen) → eat bonus → Manhattan to food → space
- * 4. Pick the move with the highest score
+ * 4. Look-ahead: verify the chosen move has at least one safe follow-up
+ * 5. Pick the move with the highest score
  */
 function aiFindDirection(state: GameState): Direction {
   const { snake, food, direction } = state;
   const head = snake[0];
+  const snakeLen = snake.length;
 
   // Collect valid moves
   const validMoves: { dir: Direction; nx: number; ny: number }[] = [];
@@ -181,8 +234,6 @@ function aiFindDirection(state: GameState): Direction {
   if (validMoves.length === 0) return direction; // no escape
   if (validMoves.length === 1) return validMoves[0].dir; // forced
 
-  const snakeLen = snake.length;
-  const totalFree = TOTAL_CELLS - snakeLen;
   let bestDir = validMoves[0].dir;
   let bestScore = -Infinity;
 
@@ -198,10 +249,16 @@ function aiFindDirection(state: GameState): Direction {
 
     // (c) Composite score — safety first, then food proximity
     const isSafe = space >= snakeLen;
-    const safetyBonus = isSafe ? 1000000 : space * 10; // unsafe moves get low score
+    let safetyBonus = isSafe ? 1000000 : space * 10;
     const eatBonus = eating ? 500000 : 0;
-    const foodScore = (10000 - foodDist); // closer to food = higher
-    const spaceBonus = space; // tiebreak: more space wins
+    const foodScore = (10000 - foodDist);
+    const spaceBonus = space;
+
+    // (d) Look-ahead: penalize moves that lead to no safe follow-up
+    if (isSafe && snakeLen > 10) {
+      const safeNext = hasSafeFollowUp(snake, mv.nx, mv.ny, eating, food);
+      if (!safeNext) safetyBonus -= 800000; // heavy penalty for dead-end moves
+    }
 
     const score = safetyBonus + eatBonus + foodScore + spaceBonus;
 
@@ -274,6 +331,7 @@ export default function SnakeGame({ onExit }: Props) {
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [isAutoPlay, setIsAutoPlay] = useState(false);
   const autoPlayRef = useRef(false);
+  const [debugInfo, setDebugInfo] = useState<Record<string, unknown> | null>(null);
 
   useEffect(() => { autoPlayRef.current = isAutoPlay; }, [isAutoPlay]);
 
@@ -439,6 +497,19 @@ export default function SnakeGame({ onExit }: Props) {
 
     // Wall
     if (head.x < 0 || head.x >= GRID_SIZE || head.y < 0 || head.y >= GRID_SIZE) {
+      if (autoPlayRef.current) {
+        const dbg = {
+          reason: 'wall-collision',
+          headPos: { x: head.x, y: head.y },
+          direction: state.direction,
+          snakeLen: state.snake.length,
+          level: state.level,
+          score: state.score,
+          food: { ...state.food },
+        };
+        console.error('[CLAY-SNAKE DEBUG] Game Over:', JSON.stringify(dbg, null, 2));
+        setDebugInfo(dbg);
+      }
       state.isGameOver = true; state.isRunning = false;
       setIsGameOver(true); setIsRunning(false);
       if (state.score > highScore) {
@@ -448,15 +519,34 @@ export default function SnakeGame({ onExit }: Props) {
       draw(); return;
     }
 
-    // Self
-    if (state.snake.some((s) => s.x === head.x && s.y === head.y)) {
-      state.isGameOver = true; state.isRunning = false;
-      setIsGameOver(true); setIsRunning(false);
-      if (state.score > highScore) {
-        setHighScore(state.score);
-        try { localStorage.setItem("snake-highscore", String(state.score)); } catch { /* */ }
+    // Self — check all segments except the tail (tail moves away this tick)
+    for (let i = 0; i < state.snake.length - 1; i++) {
+      if (state.snake[i].x === head.x && state.snake[i].y === head.y) {
+        // Collision detected — log debug info for auto-play
+        if (autoPlayRef.current) {
+          const dbg = {
+            reason: 'self-collision',
+            headPos: { x: head.x, y: head.y },
+            direction: state.direction,
+            snakeLen: state.snake.length,
+            level: state.level,
+            score: state.score,
+            collisionIdx: i,
+            collisionWith: { x: state.snake[i].x, y: state.snake[i].y },
+            snakeTail: { x: state.snake[state.snake.length - 1].x, y: state.snake[state.snake.length - 1].y },
+            food: { ...state.food },
+          };
+          console.error('[CLAY-SNAKE DEBUG] Game Over:', JSON.stringify(dbg, null, 2));
+          setDebugInfo(dbg);
+        }
+        state.isGameOver = true; state.isRunning = false;
+        setIsGameOver(true); setIsRunning(false);
+        if (state.score > highScore) {
+          setHighScore(state.score);
+          try { localStorage.setItem("snake-highscore", String(state.score)); } catch { /* */ }
+        }
+        draw(); return;
       }
-      draw(); return;
     }
 
     state.snake.unshift(head);
@@ -507,6 +597,7 @@ export default function SnakeGame({ onExit }: Props) {
     setScore(0); setLevel(1);
     setIsRunning(true); setIsPaused(false); setIsGameOver(false); setIsWin(false);
     setSnakeLength(3);
+    setDebugInfo(null);
     lastTimeRef.current = 0;
     animFrameRef.current = requestAnimationFrame(tick);
   }, [tick]);
@@ -752,6 +843,14 @@ export default function SnakeGame({ onExit }: Props) {
               <>
                 <p className="text-2xl font-bold text-foreground mb-1">Game Over</p>
                 <p className="text-sm text-muted-foreground mb-1">Score: {score} · Level {level}</p>
+                {isAutoPlay && debugInfo && (
+                  <div className="mt-2 w-full max-w-xs text-left">
+                    <p className="text-[10px] font-bold text-destructive uppercase tracking-wider mb-1">Debug Info (Auto-Play)</p>
+                    <div className="clay-inset bg-muted p-2 rounded-lg text-[9px] font-mono text-muted-foreground leading-relaxed overflow-auto max-h-32">
+                      <pre className="whitespace-pre-wrap">{JSON.stringify(debugInfo, null, 2)}</pre>
+                    </div>
+                  </div>
+                )}
               </>
             )}
             <p className="text-xs text-muted-foreground mb-4">
