@@ -16,17 +16,17 @@ import {
   Play,
   Square,
   XCircle,
+  Settings,
 } from "lucide-react";
 
-const GRID_SIZE = 30;
 const CELL_SIZE = 20;
-const CANVAS_SIZE = GRID_SIZE * CELL_SIZE;
+const MAX_GRID = 50;
+const MAX_CELLS = MAX_GRID * MAX_GRID;
 const INITIAL_SPEED = 150;
 const SPEED_DECREASE_PER_FOOD = 3;
 const MIN_SPEED = 50;
 const POINTS_PER_LEVEL = 50;
 const LEVEL_SPEED_BONUS = 12;
-const TOTAL_CELLS = GRID_SIZE * GRID_SIZE;
 
 type Direction = "UP" | "DOWN" | "LEFT" | "RIGHT";
 type Point = { x: number; y: number };
@@ -44,6 +44,8 @@ interface GameState {
   highScore: number;
   speed: number;
   level: number;
+  gridWidth: number;
+  gridHeight: number;
 }
 
 function getLevel(score: number): number {
@@ -55,11 +57,11 @@ function getSpeed(level: number, foodsEatenInLevel: number): number {
   return Math.max(MIN_SPEED, base - foodsEatenInLevel * SPEED_DECREASE_PER_FOOD);
 }
 
-function getRandomFood(snake: Point[]): Point {
+function getRandomFood(snake: Point[], gw: number, gh: number): Point {
   const occupied = new Set(snake.map((s) => `${s.x},${s.y}`));
   const free: Point[] = [];
-  for (let x = 0; x < GRID_SIZE; x++) {
-    for (let y = 0; y < GRID_SIZE; y++) {
+  for (let x = 0; x < gw; x++) {
+    for (let y = 0; y < gh; y++) {
       if (!occupied.has(`${x},${y}`)) free.push({ x, y });
     }
   }
@@ -67,12 +69,13 @@ function getRandomFood(snake: Point[]): Point {
   return free[Math.floor(Math.random() * free.length)];
 }
 
-function getInitialSnake(): Point[] {
-  const mid = Math.floor(GRID_SIZE / 2);
+function getInitialSnake(gw: number, gh: number): Point[] {
+  const mid = Math.floor(gw / 2);
+  const midY = Math.floor(gh / 2);
   return [
-    { x: mid, y: mid },
-    { x: mid - 1, y: mid },
-    { x: mid - 2, y: mid },
+    { x: mid, y: midY },
+    { x: mid - 1, y: midY },
+    { x: mid - 2, y: midY },
   ];
 }
 
@@ -86,27 +89,22 @@ const ALL_DIRS: Direction[] = ["UP", "DOWN", "LEFT", "RIGHT"];
 
 // ═══════════════════════════════════════════════════════════════
 // AI — BFS food + tail-reachability strategy
-// Based on the proven chuyangliu/snake algorithm:
-// 1. BFS shortest path to food → simulate eating → verify tail reachable
-// 2. If not safe → chase tail (rearrange body to stay in open space)
-// 3. Fallback → flood-fill to pick the safest move
-// This guarantees the snake never traps itself.
 // ═══════════════════════════════════════════════════════════════
 
-const _visited = new Uint8Array(TOTAL_CELLS);
-const _blocked = new Uint8Array(TOTAL_CELLS);
-const _queueX = new Int16Array(TOTAL_CELLS);
-const _queueY = new Int16Array(TOTAL_CELLS);
-const _parentX = new Int16Array(TOTAL_CELLS);
-const _parentY = new Int16Array(TOTAL_CELLS);
+const _visited = new Uint8Array(MAX_CELLS);
+const _blocked = new Uint8Array(MAX_CELLS);
+const _queueX = new Int16Array(MAX_CELLS);
+const _queueY = new Int16Array(MAX_CELLS);
+const _parentX = new Int16Array(MAX_CELLS);
+const _parentY = new Int16Array(MAX_CELLS);
 
-function cellIdx(x: number, y: number): number {
-  return y * GRID_SIZE + x;
+function cellIdx(x: number, y: number, gw: number): number {
+  return y * gw + x;
 }
 
 /** BFS flood-fill: count reachable unblocked cells from (sx, sy). */
-function floodFill(sx: number, sy: number): number {
-  const si = cellIdx(sx, sy);
+function floodFill(sx: number, sy: number, gw: number, gh: number): number {
+  const si = cellIdx(sx, sy, gw);
   if (_blocked[si]) return 0;
   _visited.fill(0);
   _visited[si] = 1;
@@ -119,8 +117,8 @@ function floodFill(sx: number, sy: number): number {
     count++;
     for (let d = 0; d < 4; d++) {
       const nx = cx + DIR_DX[ALL_DIRS[d]], ny = cy + DIR_DY[ALL_DIRS[d]];
-      if (nx < 0 || nx >= GRID_SIZE || ny < 0 || ny >= GRID_SIZE) continue;
-      const ni = cellIdx(nx, ny);
+      if (nx < 0 || nx >= gw || ny < 0 || ny >= gh) continue;
+      const ni = cellIdx(nx, ny, gw);
       if (_visited[ni] || _blocked[ni]) continue;
       _visited[ni] = 1;
       _queueX[qlen] = nx;
@@ -131,20 +129,15 @@ function floodFill(sx: number, sy: number): number {
   return count;
 }
 
-/**
- * BFS shortest path from (sx,sy) to (tx,ty).
- * blockedSet: a Set of "x,y" strings for blocked cells.
- * Returns the path as Point[] (including start and target), or null.
- */
+/** BFS shortest path from (sx,sy) to (tx,ty). */
 function bfsPath(
   sx: number, sy: number, tx: number, ty: number,
-  blockedSet: Set<string>,
+  blockedSet: Set<string>, gw: number, gh: number,
 ): Point[] | null {
   if (sx === tx && sy === ty) return [{ x: sx, y: sy }];
-  const si = cellIdx(sx, sy);
-  const ti = cellIdx(tx, ty);
   if (blockedSet.has(`${tx},${ty}`)) return null;
 
+  const si = cellIdx(sx, sy, gw);
   _visited.fill(0);
   _visited[si] = 1;
   _queueX[0] = sx;
@@ -158,8 +151,8 @@ function bfsPath(
     qi++;
     for (let d = 0; d < 4; d++) {
       const nx = cx + DIR_DX[ALL_DIRS[d]], ny = cy + DIR_DY[ALL_DIRS[d]];
-      if (nx < 0 || nx >= GRID_SIZE || ny < 0 || ny >= GRID_SIZE) continue;
-      const ni = cellIdx(nx, ny);
+      if (nx < 0 || nx >= gw || ny < 0 || ny >= gh) continue;
+      const ni = cellIdx(nx, ny, gw);
       if (_visited[ni] || blockedSet.has(`${nx},${ny}`)) continue;
       _visited[ni] = 1;
       _parentX[ni] = cx;
@@ -168,12 +161,11 @@ function bfsPath(
       _queueY[qlen] = ny;
       qlen++;
       if (nx === tx && ny === ty) {
-        // Reconstruct path
         const path: Point[] = [];
         let px = tx, py = ty;
         while (px !== -1 && py !== -1) {
           path.push({ x: px, y: py });
-          const pi = cellIdx(px, py);
+          const pi = cellIdx(px, py, gw);
           const ppx = _parentX[pi], ppy = _parentY[pi];
           px = ppx; py = ppy;
         }
@@ -185,10 +177,6 @@ function bfsPath(
   return null;
 }
 
-/**
- * Build a blocked-cell Set from a snake body.
- * If skipTail: skip the last segment (it moves away next tick).
- */
 function buildBlockedSet(snake: Point[], skipTail: boolean): Set<string> {
   const blocked = new Set<string>();
   const end = skipTail ? snake.length - 1 : snake.length;
@@ -198,9 +186,6 @@ function buildBlockedSet(snake: Point[], skipTail: boolean): Set<string> {
   return blocked;
 }
 
-/**
- * Get the direction from point a to point b (must be adjacent).
- */
 function dirFromTo(ax: number, ay: number, bx: number, by: number): Direction {
   if (bx > ax) return "RIGHT";
   if (bx < ax) return "LEFT";
@@ -208,70 +193,50 @@ function dirFromTo(ax: number, ay: number, bx: number, by: number): Direction {
   return "UP";
 }
 
-/**
- * Build the blocked grid for flood-fill from a simulated snake body.
- */
 function buildSimBlocked(
   snake: Point[],
   newHeadX: number, newHeadY: number,
-  eating: boolean,
+  eating: boolean, gw: number, gh: number,
 ): void {
   _blocked.fill(0);
   if (eating) {
     for (let i = 0; i < snake.length; i++) {
-      _blocked[cellIdx(snake[i].x, snake[i].y)] = 1;
+      _blocked[cellIdx(snake[i].x, snake[i].y, gw)] = 1;
     }
   } else {
     for (let i = 0; i < snake.length - 1; i++) {
-      _blocked[cellIdx(snake[i].x, snake[i].y)] = 1;
+      _blocked[cellIdx(snake[i].x, snake[i].y, gw)] = 1;
     }
   }
-  _blocked[cellIdx(newHeadX, newHeadY)] = 0;
+  _blocked[cellIdx(newHeadX, newHeadY, gw)] = 0;
 }
 
-/**
- * Core AI decision function.
- *
- * Strategy (proven unbeatable approach):
- * 1. BFS shortest path to food
- * 2. Simulate eating: new body = [food, head, ..., bodyWithoutTail]
- * 3. Check if the new tail is reachable from the new head
- * 4. If YES → follow the food path (safe to eat)
- * 5. If NO → chase the tail (rearrange body to buy time)
- * 6. Fallback → flood-fill pick the move with maximum reachable space
- */
 function aiFindDirection(state: GameState): Direction {
-  const { snake, food, direction } = state;
+  const { snake, food, direction, gridWidth: gw, gridHeight: gh } = state;
   const head = snake[0];
   const snakeLen = snake.length;
-
-  // Build blocked set: snake body minus tail (tail moves away)
   const bodyBlocked = buildBlockedSet(snake, true);
 
-  // ── Step 1: Try to go to food ──
-  const foodPath = bfsPath(head.x, head.y, food.x, food.y, bodyBlocked);
+  // Step 1: Try to go to food
+  const foodPath = bfsPath(head.x, head.y, food.x, food.y, bodyBlocked, gw, gh);
   if (foodPath && foodPath.length > 1) {
-    // Simulate eating the food
-    const simSnake: Point[] = [food, ...snake]; // food is new head, old body stays
-    // After eating: tail doesn't move, body = [food, head, snake[0], ..., snake[N-1]]
-    // But we only need to check: can we reach the tail from the food?
+    const simSnake: Point[] = [food, ...snake];
     const simTail = simSnake[simSnake.length - 1];
-    const simBlocked = buildBlockedSet(simSnake, true); // skip tail for pathfinding
-    const tailReach = bfsPath(food.x, food.y, simTail.x, simTail.y, simBlocked);
+    const simBlocked = buildBlockedSet(simSnake, true);
+    const tailReach = bfsPath(food.x, food.y, simTail.x, simTail.y, simBlocked, gw, gh);
     if (tailReach) {
-      // Safe to eat food! Follow the first step of the food path.
       return dirFromTo(head.x, head.y, foodPath[1].x, foodPath[1].y);
     }
   }
 
-  // ── Step 2: Chase the tail ──
+  // Step 2: Chase the tail
   const tail = snake[snakeLen - 1];
-  const tailPath = bfsPath(head.x, head.y, tail.x, tail.y, bodyBlocked);
+  const tailPath = bfsPath(head.x, head.y, tail.x, tail.y, bodyBlocked, gw, gh);
   if (tailPath && tailPath.length > 1) {
     return dirFromTo(head.x, head.y, tailPath[1].x, tailPath[1].y);
   }
 
-  // ── Step 3: Fallback — flood-fill pick safest move ──
+  // Step 3: Fallback — flood-fill pick safest move
   let bestDir = direction;
   let bestScore = -Infinity;
 
@@ -279,7 +244,7 @@ function aiFindDirection(state: GameState): Direction {
     const dir = ALL_DIRS[d];
     if (dir === OPPOSITE[direction]) continue;
     const nx = head.x + DIR_DX[dir], ny = head.y + DIR_DY[dir];
-    if (nx < 0 || nx >= GRID_SIZE || ny < 0 || ny >= GRID_SIZE) continue;
+    if (nx < 0 || nx >= gw || ny < 0 || ny >= gh) continue;
     let hit = false;
     for (let i = 0; i < snake.length - 1; i++) {
       if (snake[i].x === nx && snake[i].y === ny) { hit = true; break; }
@@ -287,8 +252,8 @@ function aiFindDirection(state: GameState): Direction {
     if (hit) continue;
 
     const eating = nx === food.x && ny === food.y;
-    buildSimBlocked(snake, nx, ny, eating);
-    const space = floodFill(nx, ny);
+    buildSimBlocked(snake, nx, ny, eating, gw, gh);
+    const space = floodFill(nx, ny, gw, gh);
 
     if (space > bestScore) {
       bestScore = space;
@@ -303,7 +268,7 @@ function aiFindDirection(state: GameState): Direction {
 
 const SNAKE_HEAD_COLOR = "oklch(0.58 0.20 155)";
 const SNAKE_BODY_COLOR = "oklch(0.65 0.16 155)";
-const SNAKE_TAIL_COLOR = "oklch(0.15 0.02 260)"; // dark/black tail for visibility
+const SNAKE_TAIL_COLOR = "oklch(0.15 0.02 260)";
 const FOOD_COLOR = "oklch(0.65 0.22 25)";
 const FOOD_GLOW = "oklch(0.70 0.22 25 / 0.4)";
 const GRID_BG = "oklch(0.96 0.015 60)";
@@ -332,8 +297,14 @@ export default function SnakeGame({ onExit }: Props) {
     catch { return 0; }
   });
 
+  const [gridWidth, setGridWidth] = useState(30);
+  const [gridHeight, setGridHeight] = useState(30);
+  const [showSettings, setShowSettings] = useState(false);
+  const [settingsWidth, setSettingsWidth] = useState("30");
+  const [settingsHeight, setSettingsHeight] = useState("30");
+
   const stateRef = useRef<GameState>({
-    snake: getInitialSnake(),
+    snake: getInitialSnake(30, 30),
     food: { x: 15, y: 15 },
     direction: "RIGHT",
     nextDirection: "RIGHT",
@@ -345,6 +316,8 @@ export default function SnakeGame({ onExit }: Props) {
     highScore: 0,
     speed: INITIAL_SPEED,
     level: 1,
+    gridWidth: 30,
+    gridHeight: 30,
   });
 
   const animFrameRef = useRef<number>(0);
@@ -378,10 +351,38 @@ export default function SnakeGame({ onExit }: Props) {
       } else {
         el.requestFullscreen().catch(() => {});
       }
-    } catch {
-      // Fullscreen API not available or denied
-    }
+    } catch {}
   }, []);
+
+  const applySettings = useCallback(() => {
+    const w = Math.max(10, Math.min(MAX_GRID, parseInt(settingsWidth) || 30));
+    const h = Math.max(10, Math.min(MAX_GRID, parseInt(settingsHeight) || 30));
+    setGridWidth(w);
+    setGridHeight(h);
+    setSettingsWidth(String(w));
+    setSettingsHeight(String(h));
+
+    // Reset game with new dimensions
+    const state = stateRef.current;
+    state.gridWidth = w;
+    state.gridHeight = h;
+    state.snake = getInitialSnake(w, h);
+    state.food = getRandomFood(state.snake, w, h);
+    state.direction = "RIGHT";
+    state.nextDirection = "RIGHT";
+    state.isRunning = false;
+    state.isPaused = false;
+    state.isGameOver = false;
+    state.isWin = false;
+    state.score = 0;
+    state.level = 1;
+    state.speed = getSpeed(1, 0);
+    setScore(0); setLevel(1);
+    setIsRunning(false); setIsPaused(false); setIsGameOver(false); setIsWin(false);
+    setSnakeLength(3);
+    setDebugInfo(null);
+    setShowSettings(false);
+  }, [settingsWidth, settingsHeight]);
 
   // ─── Draw ──────────────────────────────────────────────────
 
@@ -390,16 +391,20 @@ export default function SnakeGame({ onExit }: Props) {
     if (!canvas) return;
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
-    const { snake, food, level: lv } = stateRef.current;
+    const { snake, food, level: lv, gridWidth: gw, gridHeight: gh } = stateRef.current;
+    const cw = gw * CELL_SIZE;
+    const ch = gh * CELL_SIZE;
 
     ctx.fillStyle = GRID_BG;
-    ctx.fillRect(0, 0, CANVAS_SIZE, CANVAS_SIZE);
+    ctx.fillRect(0, 0, cw, ch);
 
     ctx.strokeStyle = GRID_LINE;
     ctx.lineWidth = 0.5;
-    for (let i = 0; i <= GRID_SIZE; i++) {
-      ctx.beginPath(); ctx.moveTo(i * CELL_SIZE, 0); ctx.lineTo(i * CELL_SIZE, CANVAS_SIZE); ctx.stroke();
-      ctx.beginPath(); ctx.moveTo(0, i * CELL_SIZE); ctx.lineTo(CANVAS_SIZE, i * CELL_SIZE); ctx.stroke();
+    for (let i = 0; i <= gw; i++) {
+      ctx.beginPath(); ctx.moveTo(i * CELL_SIZE, 0); ctx.lineTo(i * CELL_SIZE, ch); ctx.stroke();
+    }
+    for (let i = 0; i <= gh; i++) {
+      ctx.beginPath(); ctx.moveTo(0, i * CELL_SIZE); ctx.lineTo(cw, i * CELL_SIZE); ctx.stroke();
     }
 
     const lColor = getLevelColor(lv);
@@ -407,7 +412,7 @@ export default function SnakeGame({ onExit }: Props) {
     ctx.shadowBlur = lv * 2;
     ctx.strokeStyle = lColor;
     ctx.lineWidth = 2;
-    ctx.strokeRect(1, 1, CANVAS_SIZE - 2, CANVAS_SIZE - 2);
+    ctx.strokeRect(1, 1, cw - 2, ch - 2);
     ctx.shadowBlur = 0;
 
     // Food glow
@@ -467,33 +472,33 @@ export default function SnakeGame({ onExit }: Props) {
     const state = stateRef.current;
     if (state.isPaused && !state.isGameOver && !state.isWin) {
       ctx.fillStyle = "oklch(0.15 0.01 260 / 0.45)";
-      ctx.fillRect(0, 0, CANVAS_SIZE, CANVAS_SIZE);
+      ctx.fillRect(0, 0, cw, ch);
       ctx.fillStyle = "oklch(0.98 0 0)";
       ctx.textAlign = "center"; ctx.textBaseline = "middle";
       ctx.font = "bold 28px system-ui, sans-serif";
-      ctx.fillText("Paused", CANVAS_SIZE / 2, CANVAS_SIZE / 2 - 8);
+      ctx.fillText("Paused", cw / 2, ch / 2 - 8);
       ctx.font = "14px system-ui, sans-serif";
       ctx.fillStyle = "oklch(0.85 0 0 / 0.7)";
-      ctx.fillText("Press P or tap Pause to resume", CANVAS_SIZE / 2, CANVAS_SIZE / 2 + 18);
+      ctx.fillText("Press P or tap Pause to resume", cw / 2, ch / 2 + 18);
     }
 
     if (state.isGameOver || state.isWin) {
       ctx.fillStyle = "oklch(0.15 0.01 260 / 0.5)";
-      ctx.fillRect(0, 0, CANVAS_SIZE, CANVAS_SIZE);
+      ctx.fillRect(0, 0, cw, ch);
       ctx.fillStyle = "oklch(0.98 0 0)";
       ctx.textAlign = "center"; ctx.textBaseline = "middle";
       if (state.isWin) {
         ctx.font = "bold 32px system-ui, sans-serif";
-        ctx.fillText("🏆 You Win!", CANVAS_SIZE / 2, CANVAS_SIZE / 2 - 16);
+        ctx.fillText("🏆 You Win!", cw / 2, ch / 2 - 16);
       } else {
         ctx.font = "bold 28px system-ui, sans-serif";
-        ctx.fillText("Game Over", CANVAS_SIZE / 2, CANVAS_SIZE / 2 - 16);
+        ctx.fillText("Game Over", cw / 2, ch / 2 - 16);
       }
       ctx.font = "16px system-ui, sans-serif";
       ctx.fillStyle = "oklch(0.90 0 0 / 0.8)";
       ctx.fillText(
         `Score: ${state.score}  ·  Level ${state.level}`,
-        CANVAS_SIZE / 2, CANVAS_SIZE / 2 + 12
+        cw / 2, ch / 2 + 12
       );
     }
   }, []);
@@ -512,6 +517,9 @@ export default function SnakeGame({ onExit }: Props) {
     }
     lastTimeRef.current = timestamp;
 
+    const gw = state.gridWidth;
+    const gh = state.gridHeight;
+
     if (autoPlayRef.current) {
       const aiDir = aiFindDirection(state);
       if (aiDir !== OPPOSITE[state.direction]) {
@@ -525,7 +533,7 @@ export default function SnakeGame({ onExit }: Props) {
     head.y += DIR_DY[state.direction];
 
     // Wall
-    if (head.x < 0 || head.x >= GRID_SIZE || head.y < 0 || head.y >= GRID_SIZE) {
+    if (head.x < 0 || head.x >= gw || head.y < 0 || head.y >= gh) {
       if (autoPlayRef.current) {
         const dbg = {
           reason: 'wall-collision',
@@ -535,6 +543,7 @@ export default function SnakeGame({ onExit }: Props) {
           snakeLen: state.snake.length,
           level: state.level,
           score: state.score,
+          grid: `${gw}x${gh}`,
           food: { ...state.food },
           tail: { x: state.snake[state.snake.length - 1].x, y: state.snake[state.snake.length - 1].y },
         };
@@ -550,10 +559,9 @@ export default function SnakeGame({ onExit }: Props) {
       draw(); return;
     }
 
-    // Self — check all segments except the tail (tail moves away this tick)
+    // Self — check all segments except the tail
     for (let i = 0; i < state.snake.length - 1; i++) {
       if (state.snake[i].x === head.x && state.snake[i].y === head.y) {
-        // Collision detected — log debug info for auto-play
         if (autoPlayRef.current) {
           const dbg = {
             reason: 'self-collision',
@@ -563,6 +571,7 @@ export default function SnakeGame({ onExit }: Props) {
             snakeLen: state.snake.length,
             level: state.level,
             score: state.score,
+            grid: `${gw}x${gh}`,
             collisionIdx: i,
             collisionWith: { x: state.snake[i].x, y: state.snake[i].y },
             snakeTail: { x: state.snake[state.snake.length - 1].x, y: state.snake[state.snake.length - 1].y },
@@ -585,7 +594,7 @@ export default function SnakeGame({ onExit }: Props) {
 
     if (head.x === state.food.x && head.y === state.food.y) {
       state.score += 10;
-      state.food = getRandomFood(state.snake);
+      state.food = getRandomFood(state.snake, gw, gh);
       const newLevel = getLevel(state.score);
       const foodsEaten = Math.floor(state.score / 10) - (newLevel - 1) * (POINTS_PER_LEVEL / 10);
       state.level = newLevel;
@@ -615,8 +624,10 @@ export default function SnakeGame({ onExit }: Props) {
 
   const startGame = useCallback(() => {
     const state = stateRef.current;
-    state.snake = getInitialSnake();
-    state.food = getRandomFood(state.snake);
+    const gw = state.gridWidth;
+    const gh = state.gridHeight;
+    state.snake = getInitialSnake(gw, gh);
+    state.food = getRandomFood(state.snake, gw, gh);
     state.direction = "RIGHT";
     state.nextDirection = "RIGHT";
     state.isRunning = true;
@@ -648,12 +659,14 @@ export default function SnakeGame({ onExit }: Props) {
 
   const stopGame = useCallback(() => {
     const state = stateRef.current;
+    const gw = state.gridWidth;
+    const gh = state.gridHeight;
     state.isRunning = false;
     state.isPaused = false;
     state.isGameOver = false;
     state.isWin = false;
-    state.snake = getInitialSnake();
-    state.food = { x: 15, y: 15 };
+    state.snake = getInitialSnake(gw, gh);
+    state.food = getRandomFood(state.snake, gw, gh);
     state.direction = "RIGHT";
     state.nextDirection = "RIGHT";
     state.score = 0;
@@ -734,12 +747,15 @@ export default function SnakeGame({ onExit }: Props) {
     changeDirection(dir);
   };
 
+  const canvasWidth = gridWidth * CELL_SIZE;
+  const canvasHeight = gridHeight * CELL_SIZE;
+
   // ─── Render ───────────────────────────────────────────────
 
   return (
     <div className="flex flex-col items-center gap-4 w-full" ref={containerRef}>
       {/* Score row */}
-      <div className="flex gap-3 items-center w-full max-w-[620px]">
+      <div className="flex gap-3 items-center w-full max-w-[960px]">
         <div className="flex-1 clay-flat bg-card p-3 flex items-center gap-2.5">
           <div className="size-9 rounded-xl bg-primary/15 flex items-center justify-center shrink-0">
             <Zap className="size-4.5 text-primary" />
@@ -780,7 +796,12 @@ export default function SnakeGame({ onExit }: Props) {
       </div>
 
       {/* Controls row */}
-      <div className="flex gap-2 w-full max-w-[620px] flex-wrap">
+      <div className="flex gap-2 w-full max-w-[960px] flex-wrap">
+        <button onClick={() => setShowSettings(true)}
+          className="clay-flat bg-card px-3 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5
+                     text-muted-foreground hover:text-foreground transition-colors cursor-pointer">
+          <Settings className="size-3.5" /> Grid ({gridWidth}×{gridHeight})
+        </button>
         <button onClick={() => setIsAutoPlay((a) => !a)}
           className={`clay-flat px-3 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer ${
             isAutoPlay ? "bg-primary text-primary-foreground" : "bg-card text-muted-foreground hover:text-foreground"
@@ -824,7 +845,7 @@ export default function SnakeGame({ onExit }: Props) {
       </div>
 
       {/* Progress bar */}
-      <div className="w-full max-w-[620px]">
+      <div className="w-full max-w-[960px]">
         <div className="flex justify-between text-[10px] text-muted-foreground mb-1 px-0.5">
           <span>Level {level}</span>
           <span>{score % POINTS_PER_LEVEL} / {POINTS_PER_LEVEL} to next level</span>
@@ -836,9 +857,10 @@ export default function SnakeGame({ onExit }: Props) {
       </div>
 
       {/* Canvas */}
-      <div className="clay-xl bg-card p-3 relative w-full max-w-[620px] aspect-square"
+      <div className="clay-xl bg-card p-3 relative w-full max-w-[960px]"
+           style={{ aspectRatio: `${canvasWidth} / ${canvasHeight}` }}
            onTouchStart={handleTouchStart} onTouchEnd={handleTouchEnd}>
-        <canvas ref={canvasRef} width={CANVAS_SIZE} height={CANVAS_SIZE}
+        <canvas ref={canvasRef} width={canvasWidth} height={canvasHeight}
                 className="rounded-lg block w-full h-full" style={{ imageRendering: "pixelated" }} />
 
         {/* Start overlay */}
@@ -849,6 +871,7 @@ export default function SnakeGame({ onExit }: Props) {
             </div>
             <p className="text-lg font-bold text-foreground mb-1">Clay Snake</p>
             <p className="text-sm text-muted-foreground mb-2">Use arrow keys or WASD</p>
+            <p className="text-xs text-muted-foreground mb-2">{gridWidth} × {gridHeight} grid</p>
             {isAutoPlay && (
               <p className="text-xs text-primary font-medium mb-2 flex items-center gap-1.5">
                 <Bot className="size-3" /> Auto-play enabled
@@ -906,6 +929,47 @@ export default function SnakeGame({ onExit }: Props) {
           </div>
         )}
       </div>
+
+      {/* Settings Modal */}
+      {showSettings && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-sm"
+             onClick={() => setShowSettings(false)}>
+          <div className="clay-xl bg-card p-6 w-80 flex flex-col gap-4" onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-center gap-2">
+              <Settings className="size-5 text-primary" />
+              <p className="text-lg font-bold text-foreground">Grid Settings</p>
+            </div>
+            <p className="text-xs text-muted-foreground">Set the board dimensions. Game resets when applied.</p>
+            <div className="flex gap-3">
+              <div className="flex-1">
+                <label className="text-[10px] font-medium text-muted-foreground uppercase tracking-wider">Width</label>
+                <input type="number" min={10} max={MAX_GRID} value={settingsWidth}
+                  onChange={(e) => setSettingsWidth(e.target.value)}
+                  className="clay-inset bg-muted w-full px-3 py-2 rounded-lg text-sm text-foreground font-mono mt-1 outline-none focus:ring-2 focus:ring-primary/30" />
+              </div>
+              <div className="flex-1">
+                <label className="text-[10px] font-medium text-muted-foreground uppercase tracking-wider">Height</label>
+                <input type="number" min={10} max={MAX_GRID} value={settingsHeight}
+                  onChange={(e) => setSettingsHeight(e.target.value)}
+                  className="clay-inset bg-muted w-full px-3 py-2 rounded-lg text-sm text-foreground font-mono mt-1 outline-none focus:ring-2 focus:ring-primary/30" />
+              </div>
+            </div>
+            <p className="text-[10px] text-muted-foreground">Min: 10 · Max: {MAX_GRID} · Current total cells: {(parseInt(settingsWidth) || 30) * (parseInt(settingsHeight) || 30)}</p>
+            <div className="flex gap-2">
+              <button onClick={applySettings}
+                className="clay bg-primary text-primary-foreground flex-1 px-4 py-2.5 rounded-xl font-semibold text-sm
+                           hover:scale-105 active:scale-95 transition-transform cursor-pointer">
+                Apply
+              </button>
+              <button onClick={() => setShowSettings(false)}
+                className="clay bg-card text-muted-foreground px-4 py-2.5 rounded-xl font-semibold text-sm
+                           hover:scale-105 active:scale-95 transition-transform cursor-pointer">
+                Cancel
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Mobile D-pad */}
       <div className="flex flex-col items-center gap-1 sm:hidden select-none">
