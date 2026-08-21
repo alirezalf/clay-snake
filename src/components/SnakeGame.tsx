@@ -211,21 +211,62 @@ function buildSimBlocked(
   _blocked[cellIdx(newHeadX, newHeadY, gw)] = 0;
 }
 
+// ─── Loop Detection ─────────────────────────────────────────
+const _posHistory = new Int32Array(120); // ring buffer of packed positions
+let _posHistoryIdx = 0;
+let _posHistoryCount = 0;
+const LOOP_HISTORY = 60; // check last 60 positions
+const LOOP_THRESHOLD = 3; // position seen 3+ times = loop
+const LOOP_MIN_STEPS = 8; // ignore the very recent positions (snake body)
+
+function recordPosition(x: number, y: number): void {
+  _posHistory[_posHistoryIdx] = y * MAX_GRID + x;
+  _posHistoryIdx = (_posHistoryIdx + 1) % _posHistory.length;
+  if (_posHistoryCount < _posHistory.length) _posHistoryCount++;
+}
+
+function resetPositionHistory(): void {
+  _posHistoryIdx = 0;
+  _posHistoryCount = 0;
+  _posHistory.fill(-1);
+}
+
+/** Count how many times pos (x,y) appears in recent history (excluding last N). */
+function countRecentVisits(x: number, y: number, gw: number): number {
+  const packed = y * gw + x;
+  let count = 0;
+  const checkLen = Math.min(_posHistoryCount, LOOP_HISTORY);
+  // Skip the last LOOP_MIN_STEPS (these are the snake body behind us)
+  for (let i = LOOP_MIN_STEPS; i < checkLen; i++) {
+    const idx = (_posHistoryIdx - 1 - i + _posHistory.length) % _posHistory.length;
+    if (_posHistory[idx] === packed) count++;
+  }
+  return count;
+}
+
 function aiFindDirection(state: GameState): Direction {
   const { snake, food, direction, gridWidth: gw, gridHeight: gh } = state;
   const head = snake[0];
   const snakeLen = snake.length;
   const bodyBlocked = buildBlockedSet(snake, true);
 
-  // Step 1: Try to go to food
-  const foodPath = bfsPath(head.x, head.y, food.x, food.y, bodyBlocked, gw, gh);
-  if (foodPath && foodPath.length > 1) {
-    const simSnake: Point[] = [food, ...snake];
-    const simTail = simSnake[simSnake.length - 1];
-    const simBlocked = buildBlockedSet(simSnake, true);
-    const tailReach = bfsPath(food.x, food.y, simTail.x, simTail.y, simBlocked, gw, gh);
-    if (tailReach) {
-      return dirFromTo(head.x, head.y, foodPath[1].x, foodPath[1].y);
+  // Record current position for loop detection
+  recordPosition(head.x, head.y);
+
+  // Detect if we're in a loop
+  const inLoop = countRecentVisits(head.x, head.y, gw) >= LOOP_THRESHOLD;
+
+  // Step 1: Try to go to food (skip if in loop — food path is likely part of the loop)
+  if (!inLoop) {
+    const foodPath = bfsPath(head.x, head.y, food.x, food.y, bodyBlocked, gw, gh);
+    if (foodPath && foodPath.length > 1) {
+      const simSnake: Point[] = [food, ...snake];
+      const simTail = simSnake[simSnake.length - 1];
+      const simBlocked = buildBlockedSet(simSnake, true);
+      const tailReach = bfsPath(food.x, food.y, simTail.x, simTail.y, simBlocked, gw, gh);
+      if (tailReach) {
+        return dirFromTo(head.x, head.y, foodPath[1].x, foodPath[1].y);
+      }
     }
   }
 
@@ -255,8 +296,13 @@ function aiFindDirection(state: GameState): Direction {
     buildSimBlocked(snake, nx, ny, eating, gw, gh);
     const space = floodFill(nx, ny, gw, gh);
 
-    if (space > bestScore) {
-      bestScore = space;
+    // Score: prefer more space, but penalize positions we've visited recently (loop break)
+    const recentVisits = countRecentVisits(nx, ny, gw);
+    const loopPenalty = recentVisits * 5000;
+    const score = space - loopPenalty;
+
+    if (score > bestScore) {
+      bestScore = score;
       bestDir = dir;
     }
   }
@@ -381,6 +427,7 @@ export default function SnakeGame({ onExit }: Props) {
     setIsRunning(false); setIsPaused(false); setIsGameOver(false); setIsWin(false);
     setSnakeLength(3);
     setDebugInfo(null);
+    resetPositionHistory();
     setShowSettings(false);
   }, [settingsWidth, settingsHeight]);
 
@@ -641,6 +688,7 @@ export default function SnakeGame({ onExit }: Props) {
     setIsRunning(true); setIsPaused(false); setIsGameOver(false); setIsWin(false);
     setSnakeLength(3);
     setDebugInfo(null);
+    resetPositionHistory();
     lastTimeRef.current = 0;
     animFrameRef.current = requestAnimationFrame(tick);
   }, [tick]);
