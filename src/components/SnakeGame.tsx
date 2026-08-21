@@ -309,30 +309,9 @@ function aiFindDirection(state: GameState): Direction {
   const corridor = isInCorridor(snake, gw, gh);
   const inLoop = posLoop || dirLoop || corridor;
 
-  // Step 1: Try to go to food (skip if in loop — food path is likely part of the loop)
-  if (!inLoop) {
-    const foodPath = bfsPath(head.x, head.y, food.x, food.y, bodyBlocked, gw, gh);
-    if (foodPath && foodPath.length > 1) {
-      const simSnake: Point[] = [food, ...snake];
-      const simTail = simSnake[simSnake.length - 1];
-      const simBlocked = buildBlockedSet(simSnake, true);
-      const tailReach = bfsPath(food.x, food.y, simTail.x, simTail.y, simBlocked, gw, gh);
-      if (tailReach) {
-        return dirFromTo(head.x, head.y, foodPath[1].x, foodPath[1].y);
-      }
-    }
-  }
-
-  // Step 2: Chase the tail
-  const tail = snake[snakeLen - 1];
-  const tailPath = bfsPath(head.x, head.y, tail.x, tail.y, bodyBlocked, gw, gh);
-  if (tailPath && tailPath.length > 1) {
-    return dirFromTo(head.x, head.y, tailPath[1].x, tailPath[1].y);
-  }
-
-  // Step 3: Fallback — 2-step look-ahead with tail reachability
-  // For each move, simulate the snake, then check if the tail is reachable
-  // from the new head. This prevents the snake from entering dead-end traps.
+  // Unified scoring — no separate "chase tail" step that ignores food.
+  // Every valid move is scored by: tail reachability + food proximity + space + loop avoidance.
+  // This prevents the snake from endlessly circling its own tail.
   let bestDir = direction;
   let bestScore = -Infinity;
 
@@ -351,7 +330,6 @@ function aiFindDirection(state: GameState): Direction {
 
     // Simulate snake body after this move
     const simSnake: Point[] = [{ x: nx, y: ny }];
-    const simLen = eating ? snake.length + 1 : snake.length;
     for (let i = 0; i < (eating ? snake.length : snake.length - 1); i++) {
       simSnake.push(snake[i]);
     }
@@ -366,11 +344,23 @@ function aiFindDirection(state: GameState): Direction {
     buildSimBlocked(snake, nx, ny, eating, gw, gh);
     const space = floodFill(nx, ny, gw, gh);
 
-    // Score: tail reachable = huge bonus, then more space, then avoid visited
+    // Manhattan distance to food (closer = better)
+    const foodDist = Math.abs(nx - food.x) + Math.abs(ny - food.y);
+
+    // Loop avoidance
     const recentVisits = countRecentVisits(nx, ny, gw);
-    const loopPenalty = recentVisits * 5000;
-    const tailBonus = tailReachable ? 2000000 : 0;
-    const score = tailBonus + space - loopPenalty;
+
+    // Composite score:
+    //  tail reachable = 10M (absolute safety first)
+    //  eating food    = 500K (strongly prefer eating when safe)
+    //  food proximity = up to 50K (gradually drift toward food)
+    //  space          = raw count (tiebreak: prefer more room)
+    //  loop penalty   = -10K per recent visit (break out of loops)
+    const tailBonus = tailReachable ? 10000000 : 0;
+    const eatBonus = eating ? 500000 : 0;
+    const foodBonus = Math.max(0, 50000 - foodDist * 100);
+    const loopPenalty = recentVisits * 10000;
+    const score = tailBonus + eatBonus + foodBonus + space - loopPenalty;
 
     if (score > bestScore) {
       bestScore = score;
