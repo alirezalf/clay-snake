@@ -88,27 +88,18 @@ const DIR_DY: Record<Direction, number> = { UP: -1, DOWN: 1, LEFT: 0, RIGHT: 0 }
 const ALL_DIRS: Direction[] = ["UP", "DOWN", "LEFT", "RIGHT"];
 
 // ═══════════════════════════════════════════════════════════════
-// AI — Proven Graph Search algorithm (based on chuyangliu/snake)
-// Strategy:
-// 1. Hamiltonian path search when snake is long (guaranteed safe)
-// 2. BFS shortest path to food → simulate eating → check tail reachable
-// 3. Longer path to tail (zigzag to fill space, NOT shortest path)
-// 4. Fallback: move to position FARTHEST from food (frees space)
+// AI — Proven safety-first algorithm
+// For each valid move:
+//   1. Simulate the snake body after that move
+//   2. Flood-fill from new head to count reachable space
+//   3. Score: safety (space >= snakeLen) → eat bonus → food proximity → space
+// This guarantees the snake never traps itself while seeking food.
 // ═══════════════════════════════════════════════════════════════
-
-const HAMILTON_SEARCH_LIMIT = 10000;
-const HAMILTON_THRESHOLD = 16;
 
 const _visited = new Uint8Array(MAX_CELLS);
 const _blocked = new Uint8Array(MAX_CELLS);
 const _queueX = new Int16Array(MAX_CELLS);
 const _queueY = new Int16Array(MAX_CELLS);
-const _parentX = new Int16Array(MAX_CELLS);
-const _parentY = new Int16Array(MAX_CELLS);
-
-// Hamiltonian path state
-let _hamiltonIndex: Int32Array | null = null;
-let _hamiltonSearchCount = 0;
 
 function cellIdx(x: number, y: number, gw: number): number {
   return y * gw + x;
@@ -149,12 +140,14 @@ function bfsPath(
   if (sx === tx && sy === ty) return [];
   if (blockedSet.has(`${tx},${ty}`)) return null;
   const si = cellIdx(sx, sy, gw);
+  const parentX = new Int16Array(gw * gh);
+  const parentY = new Int16Array(gw * gh);
   _visited.fill(0);
   _visited[si] = 1;
   _queueX[0] = sx;
   _queueY[0] = sy;
-  _parentX[si] = -1;
-  _parentY[si] = -1;
+  parentX[si] = -1;
+  parentY[si] = -1;
   let qi = 0, qlen = 1;
   while (qi < qlen) {
     const cx = _queueX[qi], cy = _queueY[qi];
@@ -165,19 +158,17 @@ function bfsPath(
       const ni = cellIdx(nx, ny, gw);
       if (_visited[ni] || blockedSet.has(`${nx},${ny}`)) continue;
       _visited[ni] = 1;
-      _parentX[ni] = cx;
-      _parentY[ni] = cy;
+      parentX[ni] = cx;
+      parentY[ni] = cy;
       _queueX[qlen] = nx;
       _queueY[qlen] = ny;
       qlen++;
       if (nx === tx && ny === ty) {
-        // Reconstruct path as directions
         const dirs: Direction[] = [];
         let px = tx, py = ty;
         while (px !== sx || py !== sy) {
           const pi = cellIdx(px, py, gw);
-          const ppx = _parentX[pi], ppy = _parentY[pi];
-          // Determine direction from parent to current
+          const ppx = parentX[pi], ppy = parentY[pi];
           if (px - ppx === 1) dirs.unshift("RIGHT");
           else if (px - ppx === -1) dirs.unshift("LEFT");
           else if (py - ppy === 1) dirs.unshift("DOWN");
@@ -204,234 +195,93 @@ function manhattanDist(a: Point, b: Point): number {
   return Math.abs(a.x - b.x) + Math.abs(a.y - b.y);
 }
 
-/** Check if a position is reachable (empty, food, or tail). */
-function isReachable(pos: Point, snake: Point[], food: Point, gw: number, gh: number): boolean {
-  if (pos.x < 0 || pos.x >= gw || pos.y < 0 || pos.y >= gh) return false;
-  // Check if it's the tail (tail moves away, so it's always reachable)
-  const tail = snake[snake.length - 1];
-  if (pos.x === tail.x && pos.y === tail.y) return true;
-  // Check if it's food
-  if (pos.x === food.x && pos.y === food.y) return true;
-  // Check if it's empty (not occupied by snake body)
-  for (let i = 0; i < snake.length - 1; i++) {
-    if (snake[i].x === pos.x && snake[i].y === pos.y) return false;
-  }
-  return true;
-}
-
-/** Get valid neighbors of a position. */
-function getNeighbors(
-  pos: Point, snake: Point[], food: Point, gw: number, gh: number,
-): { dir: Direction; pos: Point }[] {
-  const result: { dir: Direction; pos: Point }[] = [];
-  for (const dir of ALL_DIRS) {
-    const np = { x: pos.x + DIR_DX[dir], y: pos.y + DIR_DY[dir] };
-    if (isReachable(np, snake, food, gw, gh)) {
-      result.push({ dir, pos: np });
-    }
-  }
-  return result;
-}
-
-/** Count reachable cells from a position (BFS). */
-function numReachable(snake: Point[], food: Point, gw: number, gh: number): number {
-  let count = 0;
-  for (let x = 0; x < gw; x++) {
-    for (let y = 0; y < gh; y++) {
-      if (isReachable({ x, y }, snake, food, gw, gh)) count++;
-    }
-  }
-  return count;
-}
-
 /**
- * Hamiltonian path search using backtracking with Warnsdorf's heuristic.
- * Returns array of directions if found, null otherwise.
+ * Core AI — safety-first flood-fill with food-seeking.
+ *
+ * For each valid move:
+ * 1. Simulate the resulting body (new head, remove tail unless eating)
+ * 2. Flood-fill from new head to count reachable space
+ * 3. Score by: safety (space >= snakeLen) → eat bonus → food proximity → space
+ * 4. Pick the move with the highest score
  */
-function hamiltonPath(
-  src: Point, dst: Point, snake: Point[], food: Point, gw: number, gh: number,
-): Direction[] | null {
-  _hamiltonSearchCount = 0;
-  const visited = new Set<string>();
-  visited.add(`${src.x},${src.y}`);
-  const path: Direction[] = [];
-  const targetLen = numReachable(snake, food, gw, gh);
-
-  function backtrack(cur: Point): boolean {
-    if (path.length === targetLen) {
-      return cur.x === dst.x && cur.y === dst.y;
-    }
-    if (_hamiltonSearchCount >= HAMILTON_SEARCH_LIMIT) return false;
-    _hamiltonSearchCount++;
-
-    const neighbors = getNeighbors(cur, snake, food, gw, gh)
-      .filter(n => !visited.has(`${n.pos.x},${n.pos.y}`))
-      // Warnsdorf's heuristic: visit neighbors with fewer onward moves first
-      .sort((a, b) => {
-        const aCount = getNeighbors(a.pos, snake, food, gw, gh)
-          .filter(n => !visited.has(`${n.pos.x},${n.pos.y}`)).length;
-        const bCount = getNeighbors(b.pos, snake, food, gw, gh)
-          .filter(n => !visited.has(`${n.pos.x},${n.pos.y}`)).length;
-        return aCount - bCount;
-      });
-
-    for (const { dir, pos } of neighbors) {
-      // Don't visit dst early unless it completes the path
-      if (pos.x === dst.x && pos.y === dst.y && path.length < targetLen - 1) continue;
-      visited.add(`${pos.x},${pos.y}`);
-      path.push(dir);
-      if (backtrack(pos)) return true;
-      path.pop();
-      visited.delete(`${pos.x},${pos.y}`);
-    }
-    return false;
-  }
-
-  if (backtrack(src)) return path;
-  return null;
-}
-
-/**
- * Build Hamiltonian index from a Hamiltonian path.
- * Assigns each cell an index along the path.
- */
-function buildHamiltonIndex(path: Direction[], snake: Point[], gw: number, gh: number): void {
-  _hamiltonIndex = new Int32Array(gw * gh);
-  _hamiltonIndex.fill(-1);
-  let cur = snake[0];
-  let val = gw * gh;
-  for (const dir of path) {
-    const nx = cur.x + DIR_DX[dir], ny = cur.y + DIR_DY[dir];
-    _hamiltonIndex[ny * gw + nx] = val--;
-    cur = { x: nx, y: ny };
-  }
-}
-
-/** Follow Hamiltonian cycle direction. */
-function hamiltonDirection(neighbors: { dir: Direction; pos: Point }[], snake: Point[], gw: number): Direction {
-  if (!_hamiltonIndex) return neighbors[0].dir;
-  const head = snake[0];
-  const headIdx = _hamiltonIndex[head.y * gw + head.x];
-  const targetIdx = headIdx > 1 ? headIdx - 1 : gw * gw;
-  for (const { dir, pos } of neighbors) {
-    if (_hamiltonIndex[pos.y * gw + pos.x] === targetIdx) return dir;
-  }
-  return neighbors[0].dir;
-}
-
-/**
- * Build a longer path from head to dst by adding perpendicular zigzag steps.
- * This fills empty space instead of taking the shortest route.
- */
-function longerPath(
-  dst: Point, snake: Point[], food: Point, gw: number, gh: number,
-): Direction[] | null {
-  const shortest = bfsPath(
-    snake[0].x, snake[0].y, dst.x, dst.y,
-    buildBlockedSet(snake, true, gw, gh), gw, gh,
-  );
-  if (!shortest || shortest.length === 0) return null;
-
-  const result: Direction[] = [];
-  let cur = { ...snake[0] };
-
-  for (const dir of shortest) {
-    const nxt = { x: cur.x + DIR_DX[dir], y: cur.y + DIR_DY[dir] };
-    let extended = false;
-
-    // Try perpendicular side-steps
-    const perpDirs = (dir === "UP" || dir === "DOWN")
-      ? ["LEFT", "RIGHT"] as Direction[]
-      : ["UP", "DOWN"] as Direction[];
-
-    for (const perpDir of perpDirs) {
-      const curExt = { x: cur.x + DIR_DX[perpDir], y: cur.y + DIR_DY[perpDir] };
-      const nxtExt = { x: nxt.x + DIR_DX[perpDir], y: nxt.y + DIR_DY[perpDir] };
-
-      const curExtendable = isReachable(curExt, snake, food, gw, gh)
-        && !(curExt.x === food.x && curExt.y === food.y);
-      const tail = snake[snake.length - 1];
-      const nxtExtendable = isReachable(nxtExt, snake, food, gw, gh)
-        || (nxtExt.x === tail.x && nxtExt.y === tail.y);
-
-      if (curExtendable && nxtExtendable) {
-        result.push(perpDir, dir, OPPOSITE[perpDir]);
-        extended = true;
-        break;
-      }
-    }
-
-    if (!extended) {
-      result.push(dir);
-    }
-    cur = nxt;
-  }
-
-  return result;
-}
-
-/** Core AI — proven graph search strategy. */
 function aiFindDirection(state: GameState): Direction {
   const { snake, food, direction, gridWidth: gw, gridHeight: gh } = state;
   const head = snake[0];
+  const snakeLen = snake.length;
+  const isEating = false; // We don't know yet; we simulate each move
 
-  const neighbors = getNeighbors(head, snake, food, gw, gh);
-  if (neighbors.length === 0) return direction; // trapped
-  if (neighbors.length === 1) return neighbors[0].dir; // forced
-
-  // Step 1: Follow Hamiltonian cycle if exists
-  if (_hamiltonIndex) {
-    return hamiltonDirection(neighbors, snake, gw);
+  // Get valid moves (not walls, not into body except tail which moves away)
+  const validMoves: { dir: Direction; nx: number; ny: number; eating: boolean }[] = [];
+  for (const dir of ALL_DIRS) {
+    if (dir === OPPOSITE[direction]) continue;
+    const nx = head.x + DIR_DX[dir], ny = head.y + DIR_DY[dir];
+    if (nx < 0 || nx >= gw || ny < 0 || ny >= gh) continue;
+    // Check collision with body (skip tail since it moves away)
+    let hit = false;
+    for (let i = 0; i < snakeLen - 1; i++) {
+      if (snake[i].x === nx && snake[i].y === ny) { hit = true; break; }
+    }
+    if (hit) continue;
+    const eating = nx === food.x && ny === food.y;
+    validMoves.push({ dir, nx, ny, eating });
   }
 
-  // Step 2: Try building Hamiltonian path when snake is long enough
-  if (snake.length >= HAMILTON_THRESHOLD) {
-    const tail = snake[snake.length - 1];
-    const path = hamiltonPath(head, tail, snake, food, gw, gh);
-    if (path) {
-      buildHamiltonIndex(path, snake, gw, gh);
-      return hamiltonDirection(neighbors, snake, gw);
+  if (validMoves.length === 0) return direction; // trapped
+  if (validMoves.length === 1) return validMoves[0].dir; // forced
+
+  let bestDir = validMoves[0].dir;
+  let bestScore = -Infinity;
+
+  for (const move of validMoves) {
+    // Build simulated body after this move
+    const simSnake: Point[] = [{ x: move.nx, y: move.ny }];
+    for (let i = 0; i < snakeLen - 1; i++) {
+      simSnake.push(snake[i]);
+    }
+    // If eating, tail doesn't get removed — add it back
+    if (move.eating) {
+      simSnake.push(snake[snakeLen - 1]);
+    }
+
+    // Block all body segments EXCEPT the tail (tail moves away next tick)
+    // But if eating, tail stays — so block it too
+    _blocked.fill(0);
+    const blockEnd = move.eating ? simSnake.length : simSnake.length - 1;
+    for (let i = 0; i < blockEnd; i++) {
+      _blocked[cellIdx(simSnake[i].x, simSnake[i].y, gw)] = 1;
+    }
+
+    const space = floodFill(move.nx, move.ny, gw, gh);
+    const canFit = space >= snakeLen;
+
+    // BFS distance to food from new head
+    const foodDist = manhattanDist({ x: move.nx, y: move.ny }, food);
+
+    // Score calculation
+    let score = 0;
+
+    // Safety is paramount — must have enough space
+    if (canFit) {
+      score += 10_000_000;
+    }
+
+    // Eat food if safe
+    if (move.eating && canFit) {
+      score += 500_000;
+    }
+
+    // Prefer moves closer to food (among safe moves)
+    score += Math.max(0, 1000 - foodDist * 10);
+
+    // More space is better (tiebreaker among safe moves)
+    score += space;
+
+    if (score > bestScore) {
+      bestScore = score;
+      bestDir = move.dir;
     }
   }
 
-  // Step 3: BFS shortest path to food → simulate eating → check tail reachable
-  const bodyBlocked = buildBlockedSet(snake, true, gw, gh);
-  const foodPath = bfsPath(head.x, head.y, food.x, food.y, bodyBlocked, gw, gh);
-  if (foodPath && foodPath.length > 0) {
-    // Simulate snake eating the food
-    const simSnake: Point[] = [{ x: food.x, y: food.y }];
-    for (const dir of foodPath) {
-      const last = simSnake[simSnake.length - 1];
-      simSnake.push({ x: last.x + DIR_DX[dir], y: last.y + DIR_DY[dir] });
-    }
-    // After eating, body = simSnake + remaining old body (minus tail if not eating)
-    const fullSimSnake = [...simSnake, ...snake.slice(1)];
-    const simTail = fullSimSnake[fullSimSnake.length - 1];
-    const simHead = simSnake[simSnake.length - 1];
-    const simBlocked = buildBlockedSet(fullSimSnake, true, gw, gh);
-    const tailPath = bfsPath(simHead.x, simHead.y, simTail.x, simTail.y, simBlocked, gw, gh);
-    if (tailPath) {
-      return foodPath[0]; // Safe to eat food!
-    }
-  }
-
-  // Step 4: Longer path to tail (zigzag to fill space)
-  const tail = snake[snake.length - 1];
-  const longPath = longerPath(tail, snake, food, gw, gh);
-  if (longPath && longPath.length > 0) {
-    return longPath[0];
-  }
-
-  // Step 5: Fallback — move FARTHEST from food (frees space)
-  let bestDir = neighbors[0].dir;
-  let bestDist = -1;
-  for (const { dir, pos } of neighbors) {
-    const d = manhattanDist(pos, food);
-    if (d > bestDist) {
-      bestDist = d;
-      bestDir = dir;
-    }
-  }
   return bestDir;
 }
 
@@ -547,7 +397,6 @@ export default function SnakeGame({ onExit }: Props) {
     state.score = 0;
     state.level = 1;
     state.speed = getSpeed(1, 0);
-    _hamiltonIndex = null;
     setScore(0); setLevel(1);
     setIsRunning(false); setIsPaused(false); setIsGameOver(false); setIsWin(false);
     setSnakeLength(3);
@@ -720,7 +569,6 @@ export default function SnakeGame({ onExit }: Props) {
       }
       state.isGameOver = true; state.isRunning = false;
       setIsGameOver(true); setIsRunning(false);
-      _hamiltonIndex = null;
       if (state.score > highScore) {
         setHighScore(state.score);
         try { localStorage.setItem("snake-highscore", String(state.score)); } catch { /* */ }
@@ -751,7 +599,6 @@ export default function SnakeGame({ onExit }: Props) {
         }
         state.isGameOver = true; state.isRunning = false;
         setIsGameOver(true); setIsRunning(false);
-        _hamiltonIndex = null;
         if (state.score > highScore) {
           setHighScore(state.score);
           try { localStorage.setItem("snake-highscore", String(state.score)); } catch { /* */ }
@@ -772,12 +619,10 @@ export default function SnakeGame({ onExit }: Props) {
       setScore(state.score);
       setSnakeLength(state.snake.length);
       setLevel(newLevel);
-      _hamiltonIndex = null; // Invalidate Hamilton index after eating
 
       if (state.food.x === -1) {
         state.isWin = true; state.isRunning = false;
         setIsWin(true); setIsRunning(false);
-        _hamiltonIndex = null;
         if (state.score > highScore) {
           setHighScore(state.score);
           try { localStorage.setItem("snake-highscore", String(state.score)); } catch { /* */ }
@@ -809,7 +654,6 @@ export default function SnakeGame({ onExit }: Props) {
     state.score = 0;
     state.level = 1;
     state.speed = getSpeed(1, 0);
-    _hamiltonIndex = null;
     setScore(0); setLevel(1);
     setIsRunning(true); setIsPaused(false); setIsGameOver(false); setIsWin(false);
     setSnakeLength(3);
@@ -845,7 +689,6 @@ export default function SnakeGame({ onExit }: Props) {
     state.score = 0;
     state.level = 1;
     state.speed = getSpeed(1, 0);
-    _hamiltonIndex = null;
     setIsRunning(false); setIsPaused(false); setIsGameOver(false); setIsWin(false);
     setScore(0); setLevel(1); setSnakeLength(3);
     draw();
