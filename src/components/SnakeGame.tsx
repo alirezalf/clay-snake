@@ -391,10 +391,14 @@ export default function SnakeGame({ onExit }: Props) {
   const toggleFullscreen = useCallback(() => {
     const el = containerRef.current;
     if (!el) return;
-    if (document.fullscreenElement) {
-      document.exitFullscreen().catch(() => {});
-    } else {
-      el.requestFullscreen().catch(() => {});
+    try {
+      if (document.fullscreenElement) {
+        document.exitFullscreen().catch(() => {});
+      } else {
+        el.requestFullscreen().catch(() => {});
+      }
+    } catch {
+      // Fullscreen API not available or denied
     }
   }, []);
 
