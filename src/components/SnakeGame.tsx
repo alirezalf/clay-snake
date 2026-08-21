@@ -82,7 +82,7 @@ const DIR_VECTORS: Record<Direction, Point> = {
 const ALL_DIRS: Direction[] = ["UP", "DOWN", "LEFT", "RIGHT"];
 
 // ═══════════════════════════════════════════════════════════════
-// AI — Greedy + Tail Chase (fixed)
+// AI — Greedy + Tail Chase (v2 — fixes flood-fill + survival)
 // ═══════════════════════════════════════════════════════════════
 
 /** BFS shortest path. Returns first direction or null. */
@@ -121,17 +121,19 @@ function bfsPath(
   return null;
 }
 
-/** Flood-fill count from a position. Blocked = body except tail (tail will move). */
-function floodFillCount(
-  startX: number, startY: number, blocked: Set<string>
+/** BFS reachable count (not just path check) */
+function bfsReachable(
+  start: Point, blocked: Set<string>
 ): number {
-  if (blocked.has(`${startX},${startY}`)) return 0;
+  const key0 = `${start.x},${start.y}`;
+  if (blocked.has(key0)) return 0;
   const visited = new Set<string>();
-  visited.add(`${startX},${startY}`);
-  const stack: Point[] = [{ x: startX, y: startY }];
+  visited.add(key0);
+  const queue: Point[] = [start];
   let count = 0;
-  while (stack.length > 0) {
-    const cur = stack.pop()!;
+  let qi = 0;
+  while (qi < queue.length) {
+    const cur = queue[qi++];
     count++;
     for (const d of ALL_DIRS) {
       const v = DIR_VECTORS[d];
@@ -140,7 +142,7 @@ function floodFillCount(
       if (nx < 0 || nx >= GRID_SIZE || ny < 0 || ny >= GRID_SIZE) continue;
       if (visited.has(key) || blocked.has(key)) continue;
       visited.add(key);
-      stack.push({ x: nx, y: ny });
+      queue.push({ x: nx, y: ny });
     }
   }
   return count;
@@ -148,7 +150,7 @@ function floodFillCount(
 
 /**
  * Build the blocked set for pathfinding.
- * - Exclude current head (it moves away)
+ * - Exclude head (it moves away)
  * - Exclude tail (it moves and frees the cell)
  * - Block everything else
  */
@@ -162,19 +164,17 @@ function buildBlocked(snake: Point[]): Set<string> {
 
 /**
  * Build the blocked set for flood-fill AFTER a move.
- * - Head position becomes body (block it)
- * - Exclude the NEW tail (will move next tick)
- * - Everything else is body
+ * Does NOT include the new head (flood-fill starts there).
+ * If ateFood: tail stays → block it. If not: tail moves → exclude it.
  */
 function buildBlockedAfterMove(
   snake: Point[], nextHead: Point, ateFood: boolean
 ): Set<string> {
   const blocked = new Set<string>();
-  // New head position = body after move
-  blocked.add(`${nextHead.x},${nextHead.y}`);
-  // All body except the tail (tail will move next tick)
-  // If ate food: tail stays, so block it
-  // If didn't eat: tail moves, so exclude it
+  // Head position is NOT blocked — flood-fill starts there.
+  // Body from index 1 onward:
+  //   If ateFood: snake stays same length, block indices 1..length-1 (old head stays as body)
+  //   If !ateFood: tail pops, block indices 1..length-2 (exclude old tail)
   const bodyEnd = ateFood ? snake.length : snake.length - 1;
   for (let i = 1; i < bodyEnd; i++) {
     blocked.add(`${snake[i].x},${snake[i].y}`);
@@ -184,78 +184,80 @@ function buildBlockedAfterMove(
 
 /**
  * Core AI:
- * 1. Chase food (BFS) — but only if we can still reach our tail after eating
- * 2. Chase tail (survival) — if we can reach our tail, follow it
- * 3. Flood-fill safety — pick the move with the most space
+ * 1. Chase food (BFS) — only if we can still reach our tail after
+ * 2. Chase tail (survival mode)
+ * 3. Flood-fill safety — pick move with most space, preferring tail-reachable moves
  */
 function aiFindDirection(state: GameState): Direction {
   const { snake, food, direction } = state;
   const head = snake[0];
   const tail = snake[snake.length - 1];
 
-  // ── Step 1: Try BFS to food ──
-  const blockedForBfs = buildBlocked(snake);
-  const bfsDir = bfsPath(head, food, blockedForBfs);
-
-  if (bfsDir && bfsDir !== OPPOSITE[direction]) {
-    // Simulate: what happens if we take this step?
-    const v = DIR_VECTORS[bfsDir];
-    const nextHead = { x: head.x + v.x, y: head.y + v.y };
-    const ateFood = nextHead.x === food.x && nextHead.y === food.y;
-
-    // After eating, build new snake and check if we can reach our tail
-    const newSnake = [nextHead, ...snake.slice(0, ateFood ? undefined : -1)];
-    const newTail = newSnake[newSnake.length - 1];
-    const blockedAfter = buildBlocked(newSnake);
-    // Add head to blocked (it's now body)
-    blockedAfter.add(`${nextHead.x},${nextHead.y}`);
-
-    const canReachTail = bfsPath(nextHead, newTail, blockedAfter) !== null;
-
-    if (canReachTail) {
-      return bfsDir;
-    }
-  }
-
-  // ── Step 2: Chase tail (survival mode) ──
-  const tailDir = bfsPath(head, tail, blockedForBfs);
-  if (tailDir && tailDir !== OPPOSITE[direction]) {
-    return tailDir;
-  }
-
-  // ── Step 3: Flood-fill safety ──
-  let bestDir: Direction | null = null;
-  let bestSpace = -1;
-
+  // Collect valid candidate moves (not wall, not opposite)
+  const candidates: { dir: Direction; nx: number; ny: number }[] = [];
   for (const d of ALL_DIRS) {
     if (d === OPPOSITE[direction]) continue;
     const v = DIR_VECTORS[d];
     const nx = head.x + v.x, ny = head.y + v.y;
     if (nx < 0 || nx >= GRID_SIZE || ny < 0 || ny >= GRID_SIZE) continue;
-
-    // Build blocked set for after this move (tail excluded — it moves)
-    const blockedAfter = buildBlockedAfterMove(snake, { x: nx, y: ny }, false);
-
-    const space = floodFillCount(nx, ny, blockedAfter);
-    if (space > bestSpace) {
-      bestSpace = space;
-      bestDir = d;
+    // Check not hitting body (excluding tail, which moves)
+    let hitBody = false;
+    for (let i = 0; i < snake.length - 1; i++) {
+      if (snake[i].x === nx && snake[i].y === ny) { hitBody = true; break; }
     }
+    if (!hitBody) candidates.push({ dir: d, nx, ny });
+  }
+  if (candidates.length === 0) return direction; // truly stuck
+
+  // ── Evaluate each candidate ──
+  type Candidate = typeof candidates[0];
+  interface Evaluated extends Candidate {
+    space: number;
+    canReachTail: boolean;
+    distToFood: number;
+    eatsFood: boolean;
   }
 
-  if (bestDir) return bestDir;
+  const evaluated: Evaluated[] = candidates.map((c) => {
+    const ateFood = c.nx === food.x && c.ny === food.y;
+    // Build post-move blocked set (exclude new head for flood-fill)
+    const blocked = buildBlockedAfterMove(snake, { x: c.nx, y: c.ny }, ateFood);
+    const space = bfsReachable({ x: c.nx, y: c.ny }, blocked);
 
-  // ── Step 4: Last resort — any valid move ──
-  for (const d of ALL_DIRS) {
-    if (d === OPPOSITE[direction]) continue;
-    const v = DIR_VECTORS[d];
-    const nx = head.x + v.x, ny = head.y + v.y;
-    if (nx >= 0 && nx < GRID_SIZE && ny >= 0 && ny < GRID_SIZE) {
-      if (!blockedForBfs.has(`${nx},${ny}`)) return d;
+    // Simulate full snake after this move
+    const newSnake: Point[] = [{ x: c.nx, y: c.ny }];
+    for (let i = 0; i < (ateFood ? snake.length : snake.length - 1); i++) {
+      newSnake.push(snake[i]);
     }
+    // Check if new tail is reachable from new head
+    const newTail = newSnake[newSnake.length - 1];
+    const blockedForTail = new Set<string>();
+    for (let i = 1; i < newSnake.length - 1; i++) {
+      blockedForTail.add(`${newSnake[i].x},${newSnake[i].y}`);
+    }
+    blockedForTail.add(`${newSnake[0].x},${newSnake[0].y}`); // head is body
+    const canReachTail = bfsPath({ x: c.nx, y: c.ny }, newTail, blockedForTail) !== null;
+
+    const distToFood = Math.abs(c.nx - food.x) + Math.abs(c.ny - food.y);
+    return { ...c, space, canReachTail, distToFood, eatsFood: ateFood };
+  });
+
+  // ── Step 1: Best food-chasing move that maintains tail access ──
+  const safeMoves = evaluated.filter((e) => e.canReachTail);
+  if (safeMoves.length > 0) {
+    // Prefer eating food, then closest to food, then most space
+    safeMoves.sort((a, b) => {
+      if (a.eatsFood !== b.eatsFood) return a.eatsFood ? -1 : 1;
+      if (a.distToFood !== b.distToFood) return a.distToFood - b.distToFood;
+      return b.space - a.space;
+    });
+    return safeMoves[0].dir;
   }
 
-  return direction;
+  // ── Step 2: No safe move keeps tail access — pick most space ──
+  // (The snake is in a tight spot; maximize reachable area to survive longer)
+  evaluated.sort((a, b) => b.space - a.space);
+  return evaluated[0].dir;
 }
 
 // ─── Colors ────────────────────────────────────────────────────
