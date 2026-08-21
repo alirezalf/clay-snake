@@ -303,7 +303,7 @@ function aiFindDirection(state: GameState): Direction {
 
 const SNAKE_HEAD_COLOR = "oklch(0.58 0.20 155)";
 const SNAKE_BODY_COLOR = "oklch(0.65 0.16 155)";
-const SNAKE_TAIL_COLOR = "oklch(0.72 0.12 155)";
+const SNAKE_TAIL_COLOR = "oklch(0.15 0.02 260)"; // dark/black tail for visibility
 const FOOD_COLOR = "oklch(0.65 0.22 25)";
 const FOOD_GLOW = "oklch(0.70 0.22 25 / 0.4)";
 const GRID_BG = "oklch(0.96 0.015 60)";
@@ -432,7 +432,8 @@ export default function SnakeGame({ onExit }: Props) {
       const y = segment.y * CELL_SIZE;
       const pad = 1, r = 5;
       const t = snake.length > 1 ? i / (snake.length - 1) : 0;
-      const color = i === 0 ? SNAKE_HEAD_COLOR : t < 0.5 ? SNAKE_BODY_COLOR : SNAKE_TAIL_COLOR;
+      const isTail = i === snake.length - 1 && i > 0;
+      const color = i === 0 ? SNAKE_HEAD_COLOR : isTail ? SNAKE_TAIL_COLOR : t < 0.5 ? SNAKE_BODY_COLOR : "oklch(0.60 0.14 155)";
       const sx = x + pad, sy = y + pad, sw = CELL_SIZE - pad * 2, sh = CELL_SIZE - pad * 2;
 
       ctx.beginPath(); ctx.roundRect(sx, sy, sw, sh, r);
