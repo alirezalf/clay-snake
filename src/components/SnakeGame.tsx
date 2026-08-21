@@ -57,7 +57,7 @@ function getRandomFood(snake: Point[]): Point {
       if (!occupied.has(`${x},${y}`)) free.push({ x, y });
     }
   }
-  if (free.length === 0) return { x: -1, y: -1 }; // board full
+  if (free.length === 0) return { x: -1, y: -1 };
   return free[Math.floor(Math.random() * free.length)];
 }
 
@@ -82,98 +82,179 @@ const DIR_VECTORS: Record<Direction, Point> = {
 const ALL_DIRS: Direction[] = ["UP", "DOWN", "LEFT", "RIGHT"];
 
 // ═══════════════════════════════════════════════════════════════
-// Hamiltonian cycle — precomputed for the 30×30 grid
+// AI — Greedy + Tail Chase (fixed)
 // ═══════════════════════════════════════════════════════════════
 
-const H = GRID_SIZE;
-const W = GRID_SIZE;
+/** BFS shortest path. Returns first direction or null. */
+function bfsPath(
+  start: Point, target: Point, blocked: Set<string>
+): Direction | null {
+  const visited = new Set<string>();
+  visited.add(`${start.x},${start.y}`);
+  const queue: { x: number; y: number; firstDir: Direction }[] = [];
 
-function buildCycle(): Point[] {
-  const cycle: Point[] = [];
-  // Column 0: go down
-  for (let r = 0; r < H; r++) cycle.push({ x: 0, y: r });
-  // Columns 1..W-1: zigzag
-  for (let c = 1; c < W; c++) {
-    if (c % 2 === 1) {
-      for (let r = H - 1; r >= 0; r--) cycle.push({ x: c, y: r });
-    } else {
-      for (let r = 0; r < H; r++) cycle.push({ x: c, y: r });
+  for (const d of ALL_DIRS) {
+    const v = DIR_VECTORS[d];
+    const nx = start.x + v.x, ny = start.y + v.y;
+    const key = `${nx},${ny}`;
+    if (nx < 0 || nx >= GRID_SIZE || ny < 0 || ny >= GRID_SIZE) continue;
+    if (visited.has(key) || blocked.has(key)) continue;
+    if (nx === target.x && ny === target.y) return d;
+    queue.push({ x: nx, y: ny, firstDir: d });
+    visited.add(key);
+  }
+
+  let qi = 0;
+  while (qi < queue.length) {
+    const cur = queue[qi++];
+    for (const d of ALL_DIRS) {
+      const v = DIR_VECTORS[d];
+      const nx = cur.x + v.x, ny = cur.y + v.y;
+      const key = `${nx},${ny}`;
+      if (nx < 0 || nx >= GRID_SIZE || ny < 0 || ny >= GRID_SIZE) continue;
+      if (visited.has(key) || blocked.has(key)) continue;
+      if (nx === target.x && ny === target.y) return cur.firstDir;
+      queue.push({ x: nx, y: ny, firstDir: cur.firstDir });
+      visited.add(key);
     }
   }
-  return cycle;
+  return null;
 }
 
-const CYCLE = buildCycle();
-const CYCLE_LEN = CYCLE.length; // 900
-
-// Map (x,y) → cycle index
-const cellToIdx = new Map<string, number>();
-CYCLE.forEach((p, i) => cellToIdx.set(`${p.x},${p.y}`, i));
-
-// Forward distance on cycle: from a to b (clockwise)
-function cycleDist(aIdx: number, bIdx: number): number {
-  return (bIdx - aIdx + CYCLE_LEN) % CYCLE_LEN;
+/** Flood-fill count from a position. Blocked = body except tail (tail will move). */
+function floodFillCount(
+  startX: number, startY: number, blocked: Set<string>
+): number {
+  if (blocked.has(`${startX},${startY}`)) return 0;
+  const visited = new Set<string>();
+  visited.add(`${startX},${startY}`);
+  const stack: Point[] = [{ x: startX, y: startY }];
+  let count = 0;
+  while (stack.length > 0) {
+    const cur = stack.pop()!;
+    count++;
+    for (const d of ALL_DIRS) {
+      const v = DIR_VECTORS[d];
+      const nx = cur.x + v.x, ny = cur.y + v.y;
+      const key = `${nx},${ny}`;
+      if (nx < 0 || nx >= GRID_SIZE || ny < 0 || ny >= GRID_SIZE) continue;
+      if (visited.has(key) || blocked.has(key)) continue;
+      visited.add(key);
+      stack.push({ x: nx, y: ny });
+    }
+  }
+  return count;
 }
 
-// ═══════════════════════════════════════════════════════════════
-// AI — Hamiltonian cycle + greedy shortcuts
-// ═══════════════════════════════════════════════════════════════
+/**
+ * Build the blocked set for pathfinding.
+ * - Exclude current head (it moves away)
+ * - Exclude tail (it moves and frees the cell)
+ * - Block everything else
+ */
+function buildBlocked(snake: Point[]): Set<string> {
+  const blocked = new Set<string>();
+  for (let i = 1; i < snake.length - 1; i++) {
+    blocked.add(`${snake[i].x},${snake[i].y}`);
+  }
+  return blocked;
+}
 
+/**
+ * Build the blocked set for flood-fill AFTER a move.
+ * - Head position becomes body (block it)
+ * - Exclude the NEW tail (will move next tick)
+ * - Everything else is body
+ */
+function buildBlockedAfterMove(
+  snake: Point[], nextHead: Point, ateFood: boolean
+): Set<string> {
+  const blocked = new Set<string>();
+  // New head position = body after move
+  blocked.add(`${nextHead.x},${nextHead.y}`);
+  // All body except the tail (tail will move next tick)
+  // If ate food: tail stays, so block it
+  // If didn't eat: tail moves, so exclude it
+  const bodyEnd = ateFood ? snake.length : snake.length - 1;
+  for (let i = 1; i < bodyEnd; i++) {
+    blocked.add(`${snake[i].x},${snake[i].y}`);
+  }
+  return blocked;
+}
+
+/**
+ * Core AI:
+ * 1. Chase food (BFS) — but only if we can still reach our tail after eating
+ * 2. Chase tail (survival) — if we can reach our tail, follow it
+ * 3. Flood-fill safety — pick the move with the most space
+ */
 function aiFindDirection(state: GameState): Direction {
   const { snake, food, direction } = state;
   const head = snake[0];
   const tail = snake[snake.length - 1];
-  const headIdx = cellToIdx.get(`${head.x},${head.y}`)!;
-  const tailIdx = cellToIdx.get(`${tail.x},${tail.y}`)!;
-  const foodIdx = cellToIdx.get(`${food.x},${food.y}`);
 
-  // Build body set (tail will move, so exclude it)
-  const bodySet = new Set<string>();
-  for (let i = 0; i < snake.length - 1; i++) {
-    bodySet.add(`${snake[i].x},${snake[i].y}`);
-  }
+  // ── Step 1: Try BFS to food ──
+  const blockedForBfs = buildBlocked(snake);
+  const bfsDir = bfsPath(head, food, blockedForBfs);
 
-  // ── Step 1: Try greedy shortcut toward food ──
-  if (foodIdx !== undefined) {
-    let bestDir: Direction | null = null;
-    let bestDist = Infinity;
+  if (bfsDir && bfsDir !== OPPOSITE[direction]) {
+    // Simulate: what happens if we take this step?
+    const v = DIR_VECTORS[bfsDir];
+    const nextHead = { x: head.x + v.x, y: head.y + v.y };
+    const ateFood = nextHead.x === food.x && nextHead.y === food.y;
 
-    for (const d of ALL_DIRS) {
-      if (d === OPPOSITE[direction]) continue;
-      const v = DIR_VECTORS[d];
-      const nx = head.x + v.x, ny = head.y + v.y;
+    // After eating, build new snake and check if we can reach our tail
+    const newSnake = [nextHead, ...snake.slice(0, ateFood ? undefined : -1)];
+    const newTail = newSnake[newSnake.length - 1];
+    const blockedAfter = buildBlocked(newSnake);
+    // Add head to blocked (it's now body)
+    blockedAfter.add(`${nextHead.x},${nextHead.y}`);
 
-      // Basic validity: in bounds and not hitting body
-      if (nx < 0 || nx >= GRID_SIZE || ny < 0 || ny >= GRID_SIZE) continue;
-      if (bodySet.has(`${nx},${ny}`)) continue;
+    const canReachTail = bfsPath(nextHead, newTail, blockedAfter) !== null;
 
-      // Safety: new head must land in free space (between tail and head on cycle)
-      const nxIdx = cellToIdx.get(`${nx},${ny}`)!;
-      if (cycleDist(tailIdx, nxIdx) >= cycleDist(tailIdx, headIdx)) continue;
-
-      // Prefer the move that gets closest to food on the cycle
-      const distToFood = cycleDist(nxIdx, foodIdx);
-      if (distToFood < bestDist) {
-        bestDist = distToFood;
-        bestDir = d;
-      }
+    if (canReachTail) {
+      return bfsDir;
     }
-
-    if (bestDir) return bestDir;
   }
 
-  // ── Step 2: Follow Hamiltonian cycle (guaranteed safe) ──
-  const nextIdx = (headIdx + 1) % CYCLE_LEN;
-  const nextCell = CYCLE[nextIdx];
-  const dx = nextCell.x - head.x;
-  const dy = nextCell.y - head.y;
+  // ── Step 2: Chase tail (survival mode) ──
+  const tailDir = bfsPath(head, tail, blockedForBfs);
+  if (tailDir && tailDir !== OPPOSITE[direction]) {
+    return tailDir;
+  }
 
-  if (dx === 0 && dy === -1) return "UP";
-  if (dx === 0 && dy === 1) return "DOWN";
-  if (dx === -1 && dy === 0) return "LEFT";
-  if (dx === 1 && dy === 0) return "RIGHT";
+  // ── Step 3: Flood-fill safety ──
+  let bestDir: Direction | null = null;
+  let bestSpace = -1;
 
-  // Fallback: shouldn't happen
+  for (const d of ALL_DIRS) {
+    if (d === OPPOSITE[direction]) continue;
+    const v = DIR_VECTORS[d];
+    const nx = head.x + v.x, ny = head.y + v.y;
+    if (nx < 0 || nx >= GRID_SIZE || ny < 0 || ny >= GRID_SIZE) continue;
+
+    // Build blocked set for after this move (tail excluded — it moves)
+    const blockedAfter = buildBlockedAfterMove(snake, { x: nx, y: ny }, false);
+
+    const space = floodFillCount(nx, ny, blockedAfter);
+    if (space > bestSpace) {
+      bestSpace = space;
+      bestDir = d;
+    }
+  }
+
+  if (bestDir) return bestDir;
+
+  // ── Step 4: Last resort — any valid move ──
+  for (const d of ALL_DIRS) {
+    if (d === OPPOSITE[direction]) continue;
+    const v = DIR_VECTORS[d];
+    const nx = head.x + v.x, ny = head.y + v.y;
+    if (nx >= 0 && nx < GRID_SIZE && ny >= 0 && ny < GRID_SIZE) {
+      if (!blockedForBfs.has(`${nx},${ny}`)) return d;
+    }
+  }
+
   return direction;
 }
 
@@ -262,7 +343,6 @@ export default function SnakeGame() {
     ctx.fillStyle = GRID_BG;
     ctx.fillRect(0, 0, CANVAS_SIZE, CANVAS_SIZE);
 
-    // Grid
     ctx.strokeStyle = GRID_LINE;
     ctx.lineWidth = 0.5;
     for (let i = 0; i <= GRID_SIZE; i++) {
@@ -270,7 +350,6 @@ export default function SnakeGame() {
       ctx.beginPath(); ctx.moveTo(0, i * CELL_SIZE); ctx.lineTo(CANVAS_SIZE, i * CELL_SIZE); ctx.stroke();
     }
 
-    // Level border
     const lColor = getLevelColor(lv);
     ctx.shadowColor = lColor;
     ctx.shadowBlur = lv * 2;
@@ -280,20 +359,20 @@ export default function SnakeGame() {
     ctx.shadowBlur = 0;
 
     // Food glow
-    const fx = food.x * CELL_SIZE + CELL_SIZE / 2;
-    const fy = food.y * CELL_SIZE + CELL_SIZE / 2;
-    const glowR = CELL_SIZE * 1.2 + Math.sin(Date.now() / 300) * 3;
-    const glow = ctx.createRadialGradient(fx, fy, 2, fx, fy, glowR);
-    glow.addColorStop(0, FOOD_GLOW);
-    glow.addColorStop(1, "oklch(0.70 0.22 25 / 0)");
-    ctx.fillStyle = glow;
-    ctx.fillRect(fx - glowR, fy - glowR, glowR * 2, glowR * 2);
-
-    // Food
-    ctx.beginPath(); ctx.arc(fx, fy, CELL_SIZE / 2 - 1, 0, Math.PI * 2);
-    ctx.fillStyle = FOOD_COLOR; ctx.fill();
-    ctx.beginPath(); ctx.arc(fx - 3, fy - 3, 3, 0, Math.PI * 2);
-    ctx.fillStyle = "oklch(1 0 0 / 0.35)"; ctx.fill();
+    if (food.x >= 0) {
+      const fx = food.x * CELL_SIZE + CELL_SIZE / 2;
+      const fy = food.y * CELL_SIZE + CELL_SIZE / 2;
+      const glowR = CELL_SIZE * 1.2 + Math.sin(Date.now() / 300) * 3;
+      const glow = ctx.createRadialGradient(fx, fy, 2, fx, fy, glowR);
+      glow.addColorStop(0, FOOD_GLOW);
+      glow.addColorStop(1, "oklch(0.70 0.22 25 / 0)");
+      ctx.fillStyle = glow;
+      ctx.fillRect(fx - glowR, fy - glowR, glowR * 2, glowR * 2);
+      ctx.beginPath(); ctx.arc(fx, fy, CELL_SIZE / 2 - 1, 0, Math.PI * 2);
+      ctx.fillStyle = FOOD_COLOR; ctx.fill();
+      ctx.beginPath(); ctx.arc(fx - 3, fy - 3, 3, 0, Math.PI * 2);
+      ctx.fillStyle = "oklch(1 0 0 / 0.35)"; ctx.fill();
+    }
 
     // Snake
     snake.forEach((segment, i) => {
@@ -333,7 +412,7 @@ export default function SnakeGame() {
       }
     });
 
-    // Game over / Win overlay
+    // Overlays
     if (stateRef.current.isGameOver || stateRef.current.isWin) {
       ctx.fillStyle = "oklch(0.15 0.01 260 / 0.5)";
       ctx.fillRect(0, 0, CANVAS_SIZE, CANVAS_SIZE);
@@ -366,7 +445,6 @@ export default function SnakeGame() {
     }
     lastTimeRef.current = timestamp;
 
-    // AI
     if (autoPlayRef.current) {
       const aiDir = aiFindDirection(state);
       if (aiDir !== OPPOSITE[state.direction]) {
@@ -414,7 +492,6 @@ export default function SnakeGame() {
       setSnakeLength(state.snake.length);
       setLevel(newLevel);
 
-      // Win check: board full
       if (state.food.x === -1) {
         state.isWin = true; state.isRunning = false;
         setIsWin(true); setIsRunning(false);
