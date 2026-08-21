@@ -319,10 +319,11 @@ export default function SnakeGame() {
   const toggleFullscreen = useCallback(() => {
     const el = containerRef.current;
     if (!el) return;
-    try {
-      if (document.fullscreenElement) document.exitFullscreen();
-      else el.requestFullscreen();
-    } catch { /* blocked in iframe */ }
+    if (document.fullscreenElement) {
+      document.exitFullscreen().catch(() => {});
+    } else {
+      el.requestFullscreen().catch(() => {});
+    }
   }, []);
 
   // ─── Draw ──────────────────────────────────────────────────
