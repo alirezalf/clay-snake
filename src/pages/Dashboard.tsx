@@ -48,7 +48,7 @@ export default function Dashboard() {
         <div className="grid grid-cols-1 lg:grid-cols-[1fr_380px] gap-6 items-start">
           {/* Game */}
           <div>
-            <SnakeGame />
+            <SnakeGame onExit={() => navigate("/")} />
           </div>
 
           {/* Schedule */}

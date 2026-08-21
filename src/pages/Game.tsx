@@ -46,7 +46,7 @@ export default function Game() {
         {/* Two-panel layout: Game + Schedule */}
         <div className="grid grid-cols-1 lg:grid-cols-[1fr_380px] gap-6 items-start">
           <div>
-            <SnakeGame />
+            <SnakeGame onExit={() => navigate("/")} />
           </div>
           <div className="clay bg-card p-6">
             <BookSession />
