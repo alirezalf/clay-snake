@@ -33,6 +33,7 @@ interface GameState {
   nextDirection: Direction;
   isRunning: boolean;
   isGameOver: boolean;
+  isWin: boolean;
   score: number;
   highScore: number;
   speed: number;
@@ -56,7 +57,7 @@ function getRandomFood(snake: Point[]): Point {
       if (!occupied.has(`${x},${y}`)) free.push({ x, y });
     }
   }
-  if (free.length === 0) return snake[0];
+  if (free.length === 0) return { x: -1, y: -1 }; // board full
   return free[Math.floor(Math.random() * free.length)];
 }
 
@@ -81,193 +82,99 @@ const DIR_VECTORS: Record<Direction, Point> = {
 const ALL_DIRS: Direction[] = ["UP", "DOWN", "LEFT", "RIGHT"];
 
 // ═══════════════════════════════════════════════════════════════
-// AI — Unbeatable greedy + tail-chasing
+// Hamiltonian cycle — precomputed for the 30×30 grid
 // ═══════════════════════════════════════════════════════════════
 
-/**
- * BFS shortest path from `start` to `target`, avoiding `blocked` cells.
- * Returns the first direction to take, or null if unreachable.
- */
-function bfsPath(
-  start: Point, target: Point, blocked: Set<string>
-): Direction | null {
-  const visited = new Set<string>();
-  visited.add(`${start.x},${start.y}`);
-  const queue: { x: number; y: number; firstDir: Direction }[] = [];
+const H = GRID_SIZE;
+const W = GRID_SIZE;
 
-  for (const d of ALL_DIRS) {
-    const v = DIR_VECTORS[d];
-    const nx = start.x + v.x, ny = start.y + v.y;
-    const key = `${nx},${ny}`;
-    if (nx < 0 || nx >= GRID_SIZE || ny < 0 || ny >= GRID_SIZE) continue;
-    if (visited.has(key) || blocked.has(key)) continue;
-    if (nx === target.x && ny === target.y) return d;
-    queue.push({ x: nx, y: ny, firstDir: d });
-    visited.add(key);
-  }
-
-  let qi = 0;
-  while (qi < queue.length) {
-    const cur = queue[qi++];
-    for (const d of ALL_DIRS) {
-      const v = DIR_VECTORS[d];
-      const nx = cur.x + v.x, ny = cur.y + v.y;
-      const key = `${nx},${ny}`;
-      if (nx < 0 || nx >= GRID_SIZE || ny < 0 || ny >= GRID_SIZE) continue;
-      if (visited.has(key) || blocked.has(key)) continue;
-      if (nx === target.x && ny === target.y) return cur.firstDir;
-      queue.push({ x: nx, y: ny, firstDir: cur.firstDir });
-      visited.add(key);
+function buildCycle(): Point[] {
+  const cycle: Point[] = [];
+  // Column 0: go down
+  for (let r = 0; r < H; r++) cycle.push({ x: 0, y: r });
+  // Columns 1..W-1: zigzag
+  for (let c = 1; c < W; c++) {
+    if (c % 2 === 1) {
+      for (let r = H - 1; r >= 0; r--) cycle.push({ x: c, y: r });
+    } else {
+      for (let r = 0; r < H; r++) cycle.push({ x: c, y: r });
     }
   }
-  return null;
+  return cycle;
 }
 
-/**
- * Check if the snake can reach its tail after moving to `nextHead`.
- * Builds the hypothetical new snake body and checks reachability.
- * Tail is always reachable as a target (it will vacate when we arrive).
- */
-function canReachTailAfterMove(
-  snake: Point[], nextHead: Point, ateFood: boolean
-): boolean {
-  // Build hypothetical new snake
-  const newSnake = [nextHead, ...snake.slice(0, ateFood ? undefined : -1)];
-  const newTail = newSnake[newSnake.length - 1];
+const CYCLE = buildCycle();
+const CYCLE_LEN = CYCLE.length; // 900
 
-  // Build body set: everything except the tail (it will vacate as we move)
-  const blocked = new Set<string>();
-  for (let i = 0; i < newSnake.length - 1; i++) {
-    blocked.add(`${newSnake[i].x},${newSnake[i].y}`);
-  }
+// Map (x,y) → cycle index
+const cellToIdx = new Map<string, number>();
+CYCLE.forEach((p, i) => cellToIdx.set(`${p.x},${p.y}`, i));
 
-  return bfsPath(nextHead, newTail, blocked) !== null;
+// Forward distance on cycle: from a to b (clockwise)
+function cycleDist(aIdx: number, bIdx: number): number {
+  return (bIdx - aIdx + CYCLE_LEN) % CYCLE_LEN;
 }
 
-/**
- * For each valid direction from head, compute flood-fill reachable space.
- * Accounts for tail movement by NOT blocking the tail cell.
- */
-function getReachableSpace(
-  head: Point, snake: Point[], dir: Direction
-): number {
-  const v = DIR_VECTORS[dir];
-  const nx = head.x + v.x, ny = head.y + v.y;
-  if (nx < 0 || nx >= GRID_SIZE || ny < 0 || ny >= GRID_SIZE) return 0;
+// ═══════════════════════════════════════════════════════════════
+// AI — Hamiltonian cycle + greedy shortcuts
+// ═══════════════════════════════════════════════════════════════
 
-  // Build blocked set: head + all body except tail (tail will move)
-  const blocked = new Set<string>();
-  blocked.add(`${head.x},${head.y}`); // head becomes body after move
-  for (let i = 1; i < snake.length - 1; i++) {
-    blocked.add(`${snake[i].x},${snake[i].y}`);
-  }
-  // snake[0] is head (already added), snake[last] is tail (excluded — it will move)
-
-  if (blocked.has(`${nx},${ny}`)) return 0;
-
-  // Flood-fill from the candidate position
-  const visited = new Set<string>();
-  visited.add(`${nx},${ny}`);
-  const stack: Point[] = [{ x: nx, y: ny }];
-  let count = 0;
-  while (stack.length > 0) {
-    const cur = stack.pop()!;
-    count++;
-    for (const d2 of ALL_DIRS) {
-      const v2 = DIR_VECTORS[d2];
-      const ax = cur.x + v2.x, ay = cur.y + v2.y;
-      const key = `${ax},${ay}`;
-      if (ax < 0 || ax >= GRID_SIZE || ay < 0 || ay >= GRID_SIZE) continue;
-      if (visited.has(key) || blocked.has(key)) continue;
-      visited.add(key);
-      stack.push({ x: ax, y: ay });
-    }
-  }
-  return count;
-}
-
-/**
- * Core AI — unbeatable strategy:
- *
- * 1. Try BFS shortest path to food.
- *    a. If path found → simulate taking that step.
- *    b. If that step reaches food → verify we can still reach our tail after eating.
- *    c. If survival OK → take the BFS direction.
- *    d. If survival fails → fall through to step 2.
- *
- * 2. For every valid move, compute flood-fill space.
- *    Pick the move with the most space (survival mode).
- *    Among equal-space moves, prefer the one closer to food.
- *
- * 3. If nothing is safe → pick any valid non-opposite move (last resort).
- */
 function aiFindDirection(state: GameState): Direction {
   const { snake, food, direction } = state;
   const head = snake[0];
+  const tail = snake[snake.length - 1];
+  const headIdx = cellToIdx.get(`${head.x},${head.y}`)!;
+  const tailIdx = cellToIdx.get(`${tail.x},${tail.y}`)!;
+  const foodIdx = cellToIdx.get(`${food.x},${food.y}`);
 
-  // ── Step 1: BFS to food ──
-  // Build body set excluding tail (tail will move this tick)
-  const bodyForBfs = new Set<string>();
+  // Build body set (tail will move, so exclude it)
+  const bodySet = new Set<string>();
   for (let i = 0; i < snake.length - 1; i++) {
-    bodyForBfs.add(`${snake[i].x},${snake[i].y}`);
+    bodySet.add(`${snake[i].x},${snake[i].y}`);
   }
-  // Also exclude head (it's moving)
-  bodyForBfs.delete(`${head.x},${head.y}`);
 
-  const bfsDir = bfsPath(head, food, bodyForBfs);
+  // ── Step 1: Try greedy shortcut toward food ──
+  if (foodIdx !== undefined) {
+    let bestDir: Direction | null = null;
+    let bestDist = Infinity;
 
-  if (bfsDir && bfsDir !== OPPOSITE[direction]) {
-    // Simulate: where does this move take us?
-    const v = DIR_VECTORS[bfsDir];
-    const nx = head.x + v.x, ny = head.y + v.y;
-    const nextHead = { x: nx, y: ny };
-    const ateFood = nx === food.x && ny === food.y;
+    for (const d of ALL_DIRS) {
+      if (d === OPPOSITE[direction]) continue;
+      const v = DIR_VECTORS[d];
+      const nx = head.x + v.x, ny = head.y + v.y;
 
-    // Survival check: can we reach our tail after this move?
-    if (canReachTailAfterMove(snake, nextHead, ateFood)) {
-      return bfsDir;
+      // Basic validity: in bounds and not hitting body
+      if (nx < 0 || nx >= GRID_SIZE || ny < 0 || ny >= GRID_SIZE) continue;
+      if (bodySet.has(`${nx},${ny}`)) continue;
+
+      // Safety: must not overtake tail on the cycle
+      const nxIdx = cellToIdx.get(`${nx},${ny}`)!;
+      if (cycleDist(headIdx, nxIdx) >= cycleDist(headIdx, tailIdx)) continue;
+
+      // Prefer the move that gets closest to food on the cycle
+      const distToFood = cycleDist(nxIdx, foodIdx);
+      if (distToFood < bestDist) {
+        bestDist = distToFood;
+        bestDir = d;
+      }
     }
-    // Survival failed — fall through to flood-fill
+
+    if (bestDir) return bestDir;
   }
 
-  // ── Step 2: Flood-fill safety ──
-  let bestDir: Direction | null = null;
-  let bestSpace = -1;
-  let bestDist = Infinity;
+  // ── Step 2: Follow Hamiltonian cycle (guaranteed safe) ──
+  const nextIdx = (headIdx + 1) % CYCLE_LEN;
+  const nextCell = CYCLE[nextIdx];
+  const dx = nextCell.x - head.x;
+  const dy = nextCell.y - head.y;
 
-  for (const d of ALL_DIRS) {
-    if (d === OPPOSITE[direction]) continue;
+  if (dx === 0 && dy === -1) return "UP";
+  if (dx === 0 && dy === 1) return "DOWN";
+  if (dx === -1 && dy === 0) return "LEFT";
+  if (dx === 1 && dy === 0) return "RIGHT";
 
-    const space = getReachableSpace(head, snake, d);
-    if (space <= 0) continue; // wall or body — invalid
-
-    const v = DIR_VECTORS[d];
-    const nx = head.x + v.x, ny = head.y + v.y;
-    const dist = Math.abs(nx - food.x) + Math.abs(ny - food.y);
-
-    if (space > bestSpace || (space === bestSpace && dist < bestDist)) {
-      bestSpace = space;
-      bestDist = dist;
-      bestDir = d;
-    }
-  }
-
-  if (bestDir) return bestDir;
-
-  // ── Step 3: Last resort — any non-opposite move ──
-  for (const d of ALL_DIRS) {
-    if (d === OPPOSITE[direction]) continue;
-    const v = DIR_VECTORS[d];
-    const nx = head.x + v.x, ny = head.y + v.y;
-    if (nx >= 0 && nx < GRID_SIZE && ny >= 0 && ny < GRID_SIZE) {
-      // Quick body check
-      const bodySet = new Set(snake.map((s) => `${s.x},${s.y}`));
-      bodySet.delete(`${snake[snake.length - 1].x},${snake[snake.length - 1].y}`);
-      if (!bodySet.has(`${nx},${ny}`)) return d;
-    }
-  }
-
-  return direction; // truly stuck — go straight (will die)
+  // Fallback: shouldn't happen
+  return direction;
 }
 
 // ─── Colors ────────────────────────────────────────────────────
@@ -306,6 +213,7 @@ export default function SnakeGame() {
     nextDirection: "RIGHT",
     isRunning: false,
     isGameOver: false,
+    isWin: false,
     score: 0,
     highScore: 0,
     speed: INITIAL_SPEED,
@@ -317,6 +225,7 @@ export default function SnakeGame() {
   const [score, setScore] = useState(0);
   const [isRunning, setIsRunning] = useState(false);
   const [isGameOver, setIsGameOver] = useState(false);
+  const [isWin, setIsWin] = useState(false);
   const [snakeLength, setSnakeLength] = useState(3);
   const [level, setLevel] = useState(1);
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -404,7 +313,6 @@ export default function SnakeGame() {
       ctx.roundRect(sx + 2, sy + sh - 4, sw - 4, 3, [0, 0, 2, 2]);
       ctx.fillStyle = "oklch(0.3 0 0 / 0.08)"; ctx.fill();
 
-      // Eyes
       if (i === 0) {
         const dir = stateRef.current.direction;
         const cx = x + CELL_SIZE / 2, cy = y + CELL_SIZE / 2;
@@ -425,14 +333,19 @@ export default function SnakeGame() {
       }
     });
 
-    // Game over
-    if (stateRef.current.isGameOver) {
+    // Game over / Win overlay
+    if (stateRef.current.isGameOver || stateRef.current.isWin) {
       ctx.fillStyle = "oklch(0.15 0.01 260 / 0.5)";
       ctx.fillRect(0, 0, CANVAS_SIZE, CANVAS_SIZE);
       ctx.fillStyle = "oklch(0.98 0 0)";
-      ctx.font = "bold 28px system-ui, sans-serif";
       ctx.textAlign = "center"; ctx.textBaseline = "middle";
-      ctx.fillText("Game Over", CANVAS_SIZE / 2, CANVAS_SIZE / 2 - 16);
+      if (stateRef.current.isWin) {
+        ctx.font = "bold 32px system-ui, sans-serif";
+        ctx.fillText("🏆 You Win!", CANVAS_SIZE / 2, CANVAS_SIZE / 2 - 16);
+      } else {
+        ctx.font = "bold 28px system-ui, sans-serif";
+        ctx.fillText("Game Over", CANVAS_SIZE / 2, CANVAS_SIZE / 2 - 16);
+      }
       ctx.font = "16px system-ui, sans-serif";
       ctx.fillStyle = "oklch(0.90 0 0 / 0.8)";
       ctx.fillText(
@@ -446,7 +359,7 @@ export default function SnakeGame() {
 
   const tick = useCallback((timestamp: number) => {
     const state = stateRef.current;
-    if (!state.isRunning || state.isGameOver) { draw(); return; }
+    if (!state.isRunning || state.isGameOver || state.isWin) { draw(); return; }
     if (timestamp - lastTimeRef.current < state.speed) {
       animFrameRef.current = requestAnimationFrame(tick);
       return;
@@ -500,6 +413,17 @@ export default function SnakeGame() {
       setScore(state.score);
       setSnakeLength(state.snake.length);
       setLevel(newLevel);
+
+      // Win check: board full
+      if (state.food.x === -1) {
+        state.isWin = true; state.isRunning = false;
+        setIsWin(true); setIsRunning(false);
+        if (state.score > highScore) {
+          setHighScore(state.score);
+          try { localStorage.setItem("snake-highscore", String(state.score)); } catch { /* */ }
+        }
+        draw(); return;
+      }
     } else {
       state.snake.pop();
     }
@@ -518,11 +442,12 @@ export default function SnakeGame() {
     state.nextDirection = "RIGHT";
     state.isRunning = true;
     state.isGameOver = false;
+    state.isWin = false;
     state.score = 0;
     state.level = 1;
     state.speed = getSpeed(1, 0);
     setScore(0); setLevel(1);
-    setIsRunning(true); setIsGameOver(false);
+    setIsRunning(true); setIsGameOver(false); setIsWin(false);
     setSnakeLength(3);
     lastTimeRef.current = 0;
     animFrameRef.current = requestAnimationFrame(tick);
@@ -541,7 +466,7 @@ export default function SnakeGame() {
       const state = stateRef.current;
       if (e.code === "Space" || e.code === "Enter") {
         e.preventDefault();
-        if (!state.isRunning || state.isGameOver) startGame();
+        if (!state.isRunning || state.isGameOver || state.isWin) startGame();
         return;
       }
       if (e.code === "KeyF" && !e.ctrlKey && !e.metaKey) {
@@ -581,7 +506,7 @@ export default function SnakeGame() {
     const dx = t.clientX - touchStartRef.current.x;
     const dy = t.clientY - touchStartRef.current.y;
     if (Math.max(Math.abs(dx), Math.abs(dy)) < 20) {
-      if (stateRef.current.isGameOver || !stateRef.current.isRunning) startGame();
+      if (stateRef.current.isGameOver || stateRef.current.isWin || !stateRef.current.isRunning) startGame();
       touchStartRef.current = null; return;
     }
     if (Math.abs(dx) > Math.abs(dy)) changeDirection(dx > 0 ? "RIGHT" : "LEFT");
@@ -590,7 +515,7 @@ export default function SnakeGame() {
   };
 
   const handleDPad = (dir: Direction) => {
-    if (!stateRef.current.isRunning && !stateRef.current.isGameOver) { startGame(); return; }
+    if (!stateRef.current.isRunning && !stateRef.current.isGameOver && !stateRef.current.isWin) { startGame(); return; }
     changeDirection(dir);
   };
 
@@ -598,7 +523,6 @@ export default function SnakeGame() {
 
   return (
     <div className="flex flex-col items-center gap-4 w-full" ref={containerRef}>
-      {/* Score row */}
       <div className="flex gap-3 items-center w-full max-w-[620px]">
         <div className="flex-1 clay-flat bg-card p-3 flex items-center gap-2.5">
           <div className="size-9 rounded-xl bg-primary/15 flex items-center justify-center shrink-0">
@@ -639,23 +563,19 @@ export default function SnakeGame() {
         </div>
       </div>
 
-      {/* Controls */}
       <div className="flex gap-2 w-full max-w-[620px]">
-        <button
-          onClick={() => setIsAutoPlay((a) => !a)}
+        <button onClick={() => setIsAutoPlay((a) => !a)}
           className={`clay-flat px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-2 transition-all cursor-pointer ${
             isAutoPlay ? "bg-primary text-primary-foreground" : "bg-card text-muted-foreground hover:text-foreground"
-          }`}
-        >
-          <Bot className="size-3.5" />
-          Auto
+          }`}>
+          <Bot className="size-3.5" /> Auto
         </button>
         <button onClick={toggleFullscreen}
           className="clay-flat bg-card px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-2
                      text-muted-foreground hover:text-foreground transition-colors cursor-pointer">
           {isFullscreen ? <><Minimize className="size-3.5" /> Exit Fullscreen</> : <><Maximize className="size-3.5" /> Fullscreen</>}
         </button>
-        {(isRunning || isGameOver) && (
+        {(isRunning || isGameOver || isWin) && (
           <button onClick={startGame}
             className="clay-flat bg-card px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-2
                        text-muted-foreground hover:text-foreground transition-colors cursor-pointer">
@@ -664,7 +584,6 @@ export default function SnakeGame() {
         )}
       </div>
 
-      {/* Level progress */}
       <div className="w-full max-w-[620px]">
         <div className="flex justify-between text-[10px] text-muted-foreground mb-1 px-0.5">
           <span>Level {level}</span>
@@ -676,13 +595,12 @@ export default function SnakeGame() {
         </div>
       </div>
 
-      {/* Canvas */}
       <div className="clay-xl bg-card p-3 relative w-full max-w-[620px] aspect-square"
            onTouchStart={handleTouchStart} onTouchEnd={handleTouchEnd}>
         <canvas ref={canvasRef} width={CANVAS_SIZE} height={CANVAS_SIZE}
                 className="rounded-lg block w-full h-full" style={{ imageRendering: "pixelated" }} />
 
-        {!isRunning && !isGameOver && (
+        {!isRunning && !isGameOver && !isWin && (
           <div className="absolute inset-3 rounded-lg flex flex-col items-center justify-center bg-card/80 backdrop-blur-sm">
             <div className="clay-flat bg-primary/10 p-5 mb-4">
               <Gamepad2 className="size-10 text-primary" />
@@ -703,10 +621,19 @@ export default function SnakeGame() {
           </div>
         )}
 
-        {isGameOver && (
+        {(isGameOver || isWin) && (
           <div className="absolute inset-3 rounded-lg flex flex-col items-center justify-center bg-card/70 backdrop-blur-sm">
-            <p className="text-2xl font-bold text-foreground mb-1">Game Over</p>
-            <p className="text-sm text-muted-foreground mb-1">Score: {score} · Level {level}</p>
+            {isWin ? (
+              <>
+                <p className="text-3xl font-bold text-foreground mb-1">🏆 You Win!</p>
+                <p className="text-sm text-muted-foreground mb-1">Board completely filled!</p>
+              </>
+            ) : (
+              <>
+                <p className="text-2xl font-bold text-foreground mb-1">Game Over</p>
+                <p className="text-sm text-muted-foreground mb-1">Score: {score} · Level {level}</p>
+              </>
+            )}
             <p className="text-xs text-muted-foreground mb-4">
               {score >= highScore && score > 0 ? "🎉 New personal best!" : `Best: ${highScore}`}
             </p>
@@ -720,7 +647,6 @@ export default function SnakeGame() {
         )}
       </div>
 
-      {/* Mobile D-pad */}
       <div className="flex flex-col items-center gap-1 sm:hidden select-none">
         <button onTouchStart={(e) => { e.preventDefault(); handleDPad("UP"); }}
           className="clay bg-card w-14 h-14 rounded-xl flex items-center justify-center active:scale-90 transition-transform"
@@ -729,7 +655,7 @@ export default function SnakeGame() {
           <button onTouchStart={(e) => { e.preventDefault(); handleDPad("LEFT"); }}
             className="clay bg-card w-14 h-14 rounded-xl flex items-center justify-center active:scale-90 transition-transform"
             aria-label="Left"><ArrowLeft className="size-5 text-foreground" /></button>
-          <button onTouchStart={(e) => { e.preventDefault(); if (stateRef.current.isGameOver || !stateRef.current.isRunning) startGame(); }}
+          <button onTouchStart={(e) => { e.preventDefault(); if (stateRef.current.isGameOver || stateRef.current.isWin || !stateRef.current.isRunning) startGame(); }}
             className="clay bg-primary w-14 h-14 rounded-xl flex items-center justify-center active:scale-90 transition-transform"
             aria-label="Restart"><RotateCcw className="size-5 text-primary-foreground" /></button>
           <button onTouchStart={(e) => { e.preventDefault(); handleDPad("RIGHT"); }}
@@ -741,7 +667,6 @@ export default function SnakeGame() {
           aria-label="Down"><ArrowDown className="size-5 text-foreground" /></button>
       </div>
 
-      {/* Keyboard hints */}
       <div className="hidden sm:flex gap-3 items-center text-xs text-muted-foreground flex-wrap justify-center">
         <span className="clay-flat bg-muted px-3 py-1.5 rounded-lg font-mono">↑ ↓ ← →</span>
         <span>or</span>
