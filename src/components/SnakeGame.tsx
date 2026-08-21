@@ -330,7 +330,9 @@ function aiFindDirection(state: GameState): Direction {
     return dirFromTo(head.x, head.y, tailPath[1].x, tailPath[1].y);
   }
 
-  // Step 3: Fallback — flood-fill pick safest move
+  // Step 3: Fallback — 2-step look-ahead with tail reachability
+  // For each move, simulate the snake, then check if the tail is reachable
+  // from the new head. This prevents the snake from entering dead-end traps.
   let bestDir = direction;
   let bestScore = -Infinity;
 
@@ -346,13 +348,29 @@ function aiFindDirection(state: GameState): Direction {
     if (hit) continue;
 
     const eating = nx === food.x && ny === food.y;
+
+    // Simulate snake body after this move
+    const simSnake: Point[] = [{ x: nx, y: ny }];
+    const simLen = eating ? snake.length + 1 : snake.length;
+    for (let i = 0; i < (eating ? snake.length : snake.length - 1); i++) {
+      simSnake.push(snake[i]);
+    }
+
+    // Check if tail is reachable from new head after this move
+    const simTail = simSnake[simSnake.length - 1];
+    const simBodyBlocked = buildBlockedSet(simSnake, true);
+    const simTailReach = bfsPath(nx, ny, simTail.x, simTail.y, simBodyBlocked, gw, gh);
+    const tailReachable = simTailReach !== null && simTailReach.length > 1;
+
+    // Flood-fill for space count
     buildSimBlocked(snake, nx, ny, eating, gw, gh);
     const space = floodFill(nx, ny, gw, gh);
 
-    // Score: prefer more space, but penalize positions we've visited recently (loop break)
+    // Score: tail reachable = huge bonus, then more space, then avoid visited
     const recentVisits = countRecentVisits(nx, ny, gw);
     const loopPenalty = recentVisits * 5000;
-    const score = space - loopPenalty;
+    const tailBonus = tailReachable ? 2000000 : 0;
+    const score = tailBonus + space - loopPenalty;
 
     if (score > bestScore) {
       bestScore = score;
