@@ -147,9 +147,9 @@ function aiFindDirection(state: GameState): Direction {
       if (nx < 0 || nx >= GRID_SIZE || ny < 0 || ny >= GRID_SIZE) continue;
       if (bodySet.has(`${nx},${ny}`)) continue;
 
-      // Safety: must not overtake tail on the cycle
+      // Safety: new head must land in free space (between tail and head on cycle)
       const nxIdx = cellToIdx.get(`${nx},${ny}`)!;
-      if (cycleDist(headIdx, nxIdx) >= cycleDist(headIdx, tailIdx)) continue;
+      if (cycleDist(tailIdx, nxIdx) >= cycleDist(tailIdx, headIdx)) continue;
 
       // Prefer the move that gets closest to food on the cycle
       const distToFood = cycleDist(nxIdx, foodIdx);
