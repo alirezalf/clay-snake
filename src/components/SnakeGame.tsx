@@ -219,16 +219,26 @@ const LOOP_HISTORY = 60; // check last 60 positions
 const LOOP_THRESHOLD = 3; // position seen 3+ times = loop
 const LOOP_MIN_STEPS = 8; // ignore the very recent positions (snake body)
 
-function recordPosition(x: number, y: number): void {
-  _posHistory[_posHistoryIdx] = y * MAX_GRID + x;
+// Direction pattern detection for back-and-forth loops
+const _dirHistory: Direction[] = []; // last N directions chosen
+const DIR_HISTORY_LEN = 12;
+
+function recordPosition(x: number, y: number, gw: number): void {
+  _posHistory[_posHistoryIdx] = y * gw + x;
   _posHistoryIdx = (_posHistoryIdx + 1) % _posHistory.length;
   if (_posHistoryCount < _posHistory.length) _posHistoryCount++;
+}
+
+function recordDirection(dir: Direction): void {
+  _dirHistory.push(dir);
+  if (_dirHistory.length > DIR_HISTORY_LEN) _dirHistory.shift();
 }
 
 function resetPositionHistory(): void {
   _posHistoryIdx = 0;
   _posHistoryCount = 0;
   _posHistory.fill(-1);
+  _dirHistory.length = 0;
 }
 
 /** Count how many times pos (x,y) appears in recent history (excluding last N). */
@@ -236,12 +246,52 @@ function countRecentVisits(x: number, y: number, gw: number): number {
   const packed = y * gw + x;
   let count = 0;
   const checkLen = Math.min(_posHistoryCount, LOOP_HISTORY);
-  // Skip the last LOOP_MIN_STEPS (these are the snake body behind us)
   for (let i = LOOP_MIN_STEPS; i < checkLen; i++) {
     const idx = (_posHistoryIdx - 1 - i + _posHistory.length) % _posHistory.length;
     if (_posHistory[idx] === packed) count++;
   }
   return count;
+}
+
+/** Detect back-and-forth pattern like LEFT,RIGHT,LEFT,RIGHT or UP,DOWN,UP,DOWN */
+function detectAlternatingLoop(): boolean {
+  if (_dirHistory.length < 6) return false;
+  const last6 = _dirHistory.slice(-6);
+  // Check for ABABAB pattern
+  const isAlternating = (
+    last6[0] === last6[2] && last6[2] === last6[4] &&
+    last6[1] === last6[3] && last6[3] === last6[5] &&
+    last6[0] !== last6[1]
+  );
+  if (isAlternating) return true;
+  // Also check for ABCABC pattern (3-step loop)
+  if (_dirHistory.length >= 9) {
+    const last9 = _dirHistory.slice(-9);
+    if (
+      last9[0] === last9[3] && last9[3] === last9[6] &&
+      last9[1] === last9[4] && last9[4] === last9[7] &&
+      last9[2] === last9[5] && last9[5] === last9[8] &&
+      !(last9[0] === last9[1] && last9[1] === last9[2])
+    ) return true;
+  }
+  return false;
+}
+
+/** Check if snake is in a narrow corridor (limited space relative to length). */
+function isInCorridor(snake: Point[], gw: number, gh: number): boolean {
+  if (snake.length < 15) return false;
+  const head = snake[0];
+  // Count how many of the 4 neighbors are blocked
+  let blocked = 0;
+  for (let d = 0; d < 4; d++) {
+    const nx = head.x + DIR_DX[ALL_DIRS[d]], ny = head.y + DIR_DY[ALL_DIRS[d]];
+    if (nx < 0 || nx >= gw || ny < 0 || ny >= gh) { blocked++; continue; }
+    for (let i = 0; i < snake.length - 1; i++) {
+      if (snake[i].x === nx && snake[i].y === ny) { blocked++; break; }
+    }
+  }
+  // If 3+ neighbors blocked, it's a tight corridor
+  return blocked >= 3;
 }
 
 function aiFindDirection(state: GameState): Direction {
@@ -250,11 +300,14 @@ function aiFindDirection(state: GameState): Direction {
   const snakeLen = snake.length;
   const bodyBlocked = buildBlockedSet(snake, true);
 
-  // Record current position for loop detection
-  recordPosition(head.x, head.y);
+  // Record current position and direction for loop detection
+  recordPosition(head.x, head.y, gw);
 
-  // Detect if we're in a loop
-  const inLoop = countRecentVisits(head.x, head.y, gw) >= LOOP_THRESHOLD;
+  // Detect if we're in a loop (position repetition OR direction alternation OR corridor)
+  const posLoop = countRecentVisits(head.x, head.y, gw) >= LOOP_THRESHOLD;
+  const dirLoop = detectAlternatingLoop();
+  const corridor = isInCorridor(snake, gw, gh);
+  const inLoop = posLoop || dirLoop || corridor;
 
   // Step 1: Try to go to food (skip if in loop — food path is likely part of the loop)
   if (!inLoop) {
@@ -575,6 +628,7 @@ export default function SnakeGame({ onExit }: Props) {
     }
 
     state.direction = state.nextDirection;
+    if (autoPlayRef.current) recordDirection(state.direction);
     const head = { ...state.snake[0] };
     head.x += DIR_DX[state.direction];
     head.y += DIR_DY[state.direction];
