@@ -6,10 +6,9 @@ import {
   ArrowRight,
   Trophy,
   Zap,
-  Shield,
-  Smartphone,
-  Sparkles,
-  Star,
+  CalendarDays,
+  Clock,
+  Palette,
 } from "lucide-react";
 
 const fadeUp = {
@@ -24,64 +23,62 @@ const fadeUp = {
 const features = [
   {
     icon: Zap,
-    title: "Lightning Fast",
-    desc: "Smooth 60fps gameplay with increasing speed as you grow. Every millisecond counts.",
+    title: "Precision Gameplay",
+    desc: "Smooth rendering with responsive controls. The snake accelerates as you progress — every decision matters.",
     color: "bg-primary/12 text-primary",
   },
   {
     icon: Trophy,
-    title: "Beat Your Score",
-    desc: "High scores saved locally. Challenge yourself to climb the leaderboard every round.",
+    title: "Personal Bests",
+    desc: "Your scores are tracked locally. Set a target, beat it, and push further each session.",
     color: "bg-accent/12 text-accent",
   },
   {
-    icon: Smartphone,
-    title: "Play Anywhere",
-    desc: "Touch controls with D-pad for mobile, keyboard for desktop. Fully responsive.",
+    icon: CalendarDays,
+    title: "Schedule Sessions",
+    desc: "Plan your play sessions in advance. Pick a date, set a duration, and stay consistent.",
     color: "bg-secondary/40 text-secondary-foreground/80",
   },
   {
-    icon: Shield,
-    title: "Classic & Timeless",
-    desc: "The original snake game, reimagined with soft claymorphism aesthetics and modern polish.",
+    icon: Palette,
+    title: "Claymorphism Design",
+    desc: "A tactile, depth-rich interface built on soft shadows and matte surfaces. Serious craft, quiet confidence.",
     color: "bg-primary/8 text-primary",
   },
-];
-
-const testimonials = [
-  { name: "Alex", text: "The soft UI makes me want to play for hours!", stars: 5 },
-  { name: "Sam", text: "Best looking snake game I've ever seen. So satisfying.", stars: 5 },
-  { name: "Jordan", text: "The clay styling is so unique. Love the glow effects!", stars: 5 },
 ];
 
 export default function Landing() {
   const navigate = useNavigate();
   const { isAuthenticated } = useAuth();
 
+  const cta = () =>
+    navigate(isAuthenticated ? "/dashboard" : "/auth?returnTo=/game");
+
   return (
     <div className="min-h-screen bg-background text-foreground overflow-hidden">
-      {/* Floating decorative blobs */}
+      {/* Subtle background elements */}
       <div className="fixed inset-0 pointer-events-none overflow-hidden -z-10">
         <div
-          className="absolute -top-32 -right-32 w-96 h-96 rounded-full opacity-30 animate-float"
+          className="absolute -top-32 -right-32 w-96 h-96 rounded-full opacity-20"
           style={{
             background:
-              "radial-gradient(circle, oklch(0.82 0.12 155 / 0.6), transparent 70%)",
+              "radial-gradient(circle, oklch(0.82 0.12 155 / 0.5), transparent 70%)",
+            animation: "float 6s ease-in-out infinite",
           }}
         />
         <div
-          className="absolute top-1/3 -left-24 w-72 h-72 rounded-full opacity-25"
+          className="absolute top-1/3 -left-24 w-72 h-72 rounded-full opacity-15"
           style={{
             background:
-              "radial-gradient(circle, oklch(0.82 0.12 350 / 0.5), transparent 70%)",
+              "radial-gradient(circle, oklch(0.82 0.12 350 / 0.4), transparent 70%)",
             animation: "float 5s ease-in-out infinite 1s",
           }}
         />
         <div
-          className="absolute bottom-0 right-1/4 w-80 h-80 rounded-full opacity-20"
+          className="absolute bottom-0 right-1/4 w-80 h-80 rounded-full opacity-10"
           style={{
             background:
-              "radial-gradient(circle, oklch(0.80 0.14 40 / 0.5), transparent 70%)",
+              "radial-gradient(circle, oklch(0.80 0.14 40 / 0.4), transparent 70%)",
             animation: "float 4s ease-in-out infinite 0.5s",
           }}
         />
@@ -97,21 +94,18 @@ export default function Landing() {
           <div className="clay-flat bg-primary/12 size-9 rounded-xl flex items-center justify-center">
             <Gamepad2 className="size-5 text-primary" />
           </div>
-          <span className="text-lg font-bold tracking-tight">Snake</span>
+          <span className="text-lg font-bold tracking-tight">Clay Snake</span>
         </motion.div>
         <motion.div
           initial={{ opacity: 0, x: 10 }}
           animate={{ opacity: 1, x: 0 }}
-          className="flex gap-3"
         >
           <button
-            onClick={() =>
-              navigate(isAuthenticated ? "/dashboard" : "/auth?returnTo=/game")
-            }
+            onClick={cta}
             className="clay bg-primary text-primary-foreground px-5 py-2.5 rounded-xl text-sm font-semibold
                        hover:scale-105 active:scale-95 transition-transform cursor-pointer"
           >
-            {isAuthenticated ? "Play Now" : "Get Started"}
+            {isAuthenticated ? "Open Dashboard" : "Get Started"}
           </button>
         </motion.div>
       </nav>
@@ -125,9 +119,9 @@ export default function Landing() {
           variants={fadeUp}
           className="inline-flex items-center gap-2 clay-flat bg-card px-4 py-2 mb-8"
         >
-          <Sparkles className="size-4 text-primary" />
+          <Clock className="size-3.5 text-muted-foreground" />
           <span className="text-sm font-medium text-muted-foreground">
-            Classic arcade, reimagined
+            A personal tool, built with care
           </span>
         </motion.div>
 
@@ -138,11 +132,8 @@ export default function Landing() {
           variants={fadeUp}
           className="text-5xl md:text-7xl font-extrabold tracking-tight leading-[1.1]"
         >
-          The{" "}
-          <span className="text-primary">Snake</span>{" "}
-          Game
-          <br />
-          <span className="text-muted-foreground/80">You'll Love</span>
+          Clay{" "}
+          <span className="text-primary">Snake</span>
         </motion.h1>
 
         <motion.p
@@ -152,9 +143,9 @@ export default function Landing() {
           variants={fadeUp}
           className="mt-6 text-lg text-muted-foreground max-w-xl mx-auto leading-relaxed"
         >
-          A beautifully crafted snake game with soft claymorphism design.
-          Smooth controls, glowing food, adorable snake eyes, and satisfying
-          gameplay. Eat, grow, repeat.
+          A premium snake game with a tactile claymorphism interface. Plan your
+          sessions, track your progress, and refine your reflexes — all in one
+          place.
         </motion.p>
 
         <motion.div
@@ -165,23 +156,20 @@ export default function Landing() {
           className="mt-10 flex flex-col sm:flex-row gap-4 justify-center"
         >
           <button
-            onClick={() =>
-              navigate(isAuthenticated ? "/dashboard" : "/auth?returnTo=/game")
-            }
+            onClick={cta}
             className="clay-lg bg-primary text-primary-foreground px-10 py-4 rounded-2xl text-base font-bold
                        hover:scale-105 active:scale-95 transition-transform cursor-pointer flex items-center gap-2.5 justify-center"
           >
-            Play Now
+            Start Playing
             <ArrowRight className="size-5" />
           </button>
           <button
-            onClick={() =>
-              navigate(isAuthenticated ? "/dashboard" : "/auth?returnTo=/game")
-            }
+            onClick={cta}
             className="clay bg-card text-foreground px-8 py-4 rounded-2xl text-base font-semibold
-                       hover:scale-105 active:scale-95 transition-transform cursor-pointer"
+                       hover:scale-105 active:scale-95 transition-transform cursor-pointer flex items-center gap-2.5 justify-center"
           >
-            Try the Demo
+            <CalendarDays className="size-4.5" />
+            Schedule a Session
           </button>
         </motion.div>
 
@@ -195,13 +183,16 @@ export default function Landing() {
         >
           <div className="clay-xl bg-card p-4 relative">
             <div className="rounded-xl overflow-hidden bg-[oklch(0.96_0.015_60)] aspect-square relative">
-              {/* Fake game grid */}
+              {/* Grid */}
               <div className="absolute inset-0 grid grid-cols-5 grid-rows-5 opacity-10">
                 {Array.from({ length: 25 }).map((_, i) => (
-                  <div key={i} className="border border-[oklch(0.85_0.02_80)]" />
+                  <div
+                    key={i}
+                    className="border border-[oklch(0.85_0.02_80)]"
+                  />
                 ))}
               </div>
-              {/* Fake snake */}
+              {/* Snake */}
               <div className="absolute top-[40%] left-[20%] flex gap-0.5 animate-pulse-glow">
                 <div className="w-5 h-5 rounded-md bg-primary relative">
                   <div className="absolute top-0.5 left-0.5 w-1.5 h-1.5 rounded-full bg-white/90" />
@@ -212,14 +203,14 @@ export default function Landing() {
                 <div className="w-5 h-5 rounded-md bg-primary/50" />
                 <div className="w-5 h-5 rounded-md bg-primary/40" />
               </div>
-              {/* Fake food */}
+              {/* Food */}
               <div
                 className="absolute top-[25%] right-[25%] w-5 h-5 rounded-full animate-pulse-glow"
                 style={{ background: FOOD_COLOR }}
               >
                 <div className="absolute top-0.5 left-1 w-1.5 h-1.5 rounded-full bg-white/40" />
               </div>
-              {/* Score */}
+              {/* Score overlay */}
               <div className="absolute bottom-3 left-3 clay-flat bg-card/90 px-3 py-1.5 text-sm font-bold">
                 Score: 40
               </div>
@@ -236,7 +227,7 @@ export default function Landing() {
           viewport={{ once: true }}
           className="text-3xl md:text-4xl font-bold text-center mb-4"
         >
-          Why You'll Love It
+          Built for Focus
         </motion.h2>
         <motion.p
           initial={{ opacity: 0, y: 16 }}
@@ -245,8 +236,8 @@ export default function Landing() {
           transition={{ delay: 0.1 }}
           className="text-center text-muted-foreground mb-14 max-w-lg mx-auto"
         >
-          Not just another snake game. Every detail has been carefully designed
-          for maximum delight.
+          Every element serves a purpose. No clutter, no distractions — just a
+          refined experience designed around the game itself.
         </motion.p>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
@@ -276,47 +267,39 @@ export default function Landing() {
         </div>
       </section>
 
-      {/* Testimonials */}
-      <section className="px-6 py-20 max-w-4xl mx-auto">
-        <motion.h2
-          initial={{ opacity: 0, y: 16 }}
+      {/* Scheduling highlight */}
+      <section className="px-6 py-20 max-w-3xl mx-auto">
+        <motion.div
+          initial={{ opacity: 0, y: 20 }}
           whileInView={{ opacity: 1, y: 0 }}
           viewport={{ once: true }}
-          className="text-3xl font-bold text-center mb-14"
+          className="clay-xl bg-card p-10 md:p-14"
         >
-          What Players Say
-        </motion.h2>
-
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-5">
-          {testimonials.map((t, i) => (
-            <motion.div
-              key={t.name}
-              custom={i}
-              initial="hidden"
-              whileInView="visible"
-              viewport={{ once: true }}
-              variants={fadeUp}
-              className="clay bg-card p-5 text-center"
+          <div className="flex flex-col items-center text-center">
+            <div className="clay-flat bg-accent/10 size-14 rounded-2xl flex items-center justify-center mb-6">
+              <CalendarDays className="size-7 text-accent" />
+            </div>
+            <h2 className="text-2xl md:text-3xl font-bold mb-3">
+              Schedule Your Next Session
+            </h2>
+            <p className="text-muted-foreground mb-8 max-w-md leading-relaxed">
+              Set a date, choose a duration, and commit to your next play time.
+              The scheduling tool keeps you consistent without any friction.
+            </p>
+            <button
+              onClick={cta}
+              className="clay bg-primary text-primary-foreground px-8 py-3.5 rounded-2xl text-sm font-bold
+                         hover:scale-105 active:scale-95 transition-transform cursor-pointer inline-flex items-center gap-2"
             >
-              <div className="flex justify-center gap-0.5 mb-3">
-                {Array.from({ length: t.stars }).map((_, j) => (
-                  <Star
-                    key={j}
-                    className="size-4 fill-primary text-primary"
-                  />
-                ))}
-              </div>
-              <p className="text-sm text-muted-foreground mb-4 leading-relaxed italic">
-                "{t.text}"
-              </p>
-              <p className="text-sm font-bold">{t.name}</p>
-            </motion.div>
-          ))}
-        </div>
+              <CalendarDays className="size-4" />
+              Open the Scheduler
+            </button>
+          </div>
+        </motion.div>
       </section>
 
       {/* CTA */}
-      <section className="px-6 py-20 max-w-3xl mx-auto text-center">
+      <section className="px-6 pb-20 max-w-3xl mx-auto text-center">
         <motion.div
           initial={{ opacity: 0, scale: 0.95 }}
           whileInView={{ opacity: 1, scale: 1 }}
@@ -327,20 +310,18 @@ export default function Landing() {
             <Gamepad2 className="size-7 text-primary" />
           </div>
           <h2 className="text-3xl md:text-4xl font-bold mb-4">
-            Ready to Play?
+            Ready to Begin?
           </h2>
           <p className="text-muted-foreground mb-8 max-w-md mx-auto">
-            Jump into the most beautifully designed snake game. No downloads, no
-            sign-ups required — just pure fun.
+            Step into a polished, distraction-free environment built around the
+            classic snake game. Your next session is one click away.
           </p>
           <button
-            onClick={() =>
-              navigate(isAuthenticated ? "/dashboard" : "/auth?returnTo=/game")
-            }
+            onClick={cta}
             className="clay-lg bg-primary text-primary-foreground px-10 py-4 rounded-2xl text-base font-bold
                        hover:scale-105 active:scale-95 transition-transform cursor-pointer inline-flex items-center gap-2.5"
           >
-            Start Playing
+            Enter Clay Snake
             <ArrowRight className="size-5" />
           </button>
         </motion.div>
@@ -350,10 +331,10 @@ export default function Landing() {
       <footer className="px-6 py-8 border-t border-border/50 text-center">
         <div className="flex items-center justify-center gap-2 mb-2">
           <Gamepad2 className="size-4 text-primary" />
-          <span className="text-sm font-semibold">Snake</span>
+          <span className="text-sm font-semibold">Clay Snake</span>
         </div>
         <p className="text-xs text-muted-foreground">
-          Built with claymorphism & React · Free to play
+          Handcrafted with claymorphism · React · TypeScript
         </p>
       </footer>
     </div>

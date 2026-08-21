@@ -1,11 +1,11 @@
 {
-  "name": "freebuff.com application",
-  "short_name": "freebuff.com",
-  "description": "freebuff.com application",
+  "name": "Clay Snake",
+  "short_name": "Clay Snake",
+  "description": "A premium snake game with claymorphism design and session scheduling.",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#ffffff",
-  "theme_color": "#000000",
+  "background_color": "#f5efe6",
+  "theme_color": "#4a9e6f",
   "icons": [
     {
       "src": "/logo.png",
