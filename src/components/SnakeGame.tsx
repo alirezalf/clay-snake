@@ -222,6 +222,8 @@ const LOOP_MIN_STEPS = 8; // ignore the very recent positions (snake body)
 // Direction pattern detection for back-and-forth loops
 const _dirHistory: Direction[] = []; // last N directions chosen
 const DIR_HISTORY_LEN = 12;
+let _movesSinceFood = 0; // stagnation counter
+const STAGNATION_LIMIT = 40; // if no food eaten in 40 moves, force break
 
 function recordPosition(x: number, y: number, gw: number): void {
   _posHistory[_posHistoryIdx] = y * gw + x;
@@ -239,7 +241,12 @@ function resetPositionHistory(): void {
   _posHistoryCount = 0;
   _posHistory.fill(-1);
   _dirHistory.length = 0;
+  _movesSinceFood = 0;
 }
+
+function incrementStagnation(): void { _movesSinceFood++; }
+function resetStagnation(): void { _movesSinceFood = 0; }
+function isStagnant(): boolean { return _movesSinceFood >= STAGNATION_LIMIT; }
 
 /** Count how many times pos (x,y) appears in recent history (excluding last N). */
 function countRecentVisits(x: number, y: number, gw: number): number {
@@ -355,11 +362,13 @@ function aiFindDirection(state: GameState): Direction {
     //  eating food    = 500K (strongly prefer eating when safe)
     //  food proximity = up to 50K (gradually drift toward food)
     //  space          = raw count (tiebreak: prefer more room)
-    //  loop penalty   = -10K per recent visit (break out of loops)
+    //  loop penalty   = 10K * visits (break out of loops)
+    //  When inLoop or stagnant, multiply loop penalty aggressively
     const tailBonus = tailReachable ? 10000000 : 0;
     const eatBonus = eating ? 500000 : 0;
     const foodBonus = Math.max(0, 50000 - foodDist * 100);
-    const loopPenalty = recentVisits * 10000;
+    const loopMultiplier = inLoop ? 5 : isStagnant() ? 3 : 1;
+    const loopPenalty = recentVisits * 10000 * loopMultiplier;
     const score = tailBonus + eatBonus + foodBonus + space - loopPenalty;
 
     if (score > bestScore) {
@@ -704,6 +713,7 @@ export default function SnakeGame({ onExit }: Props) {
     if (head.x === state.food.x && head.y === state.food.y) {
       state.score += 10;
       state.food = getRandomFood(state.snake, gw, gh);
+      resetStagnation();
       const newLevel = getLevel(state.score);
       const foodsEaten = Math.floor(state.score / 10) - (newLevel - 1) * (POINTS_PER_LEVEL / 10);
       state.level = newLevel;
@@ -725,6 +735,7 @@ export default function SnakeGame({ onExit }: Props) {
       state.snake.pop();
     }
 
+    incrementStagnation();
     draw();
     animFrameRef.current = requestAnimationFrame(tick);
   }, [draw, highScore]);
