@@ -282,37 +282,37 @@ function aiFindDirection(state: GameState): Direction {
     // BFS distance to food from new head
     const foodDist = manhattanDist({ x: move.nx, y: move.ny }, food);
 
-    // Score calculation — tail reachability is the #1 safety metric
+    // Distance to current tail (for chasing tail when unsafe)
+    const tailDist = manhattanDist({ x: move.nx, y: move.ny }, snake[snake.length - 1]);
+
+    // Score calculation
     let score = 0;
 
+    // === SAFETY TIERS ===
     if (tailReachable && canFit) {
-      // Perfectly safe: we have space AND can reach our tail
-      score += 10_000_000;
+      score += 10_000_000; // Tier 1: Safe + loop exists
     } else if (tailReachable) {
-      // Can reach tail but space is tight — still decent
-      score += 5_000_000;
+      score += 5_000_000;  // Tier 2: Loop exists, space tight
     } else if (canFit) {
-      // Has space but can't reach tail — risky, building walls
-      score += 1_000_000;
+      score += 1_000_000;  // Tier 3: Space OK, no loop
     }
-    // else: score stays 0 — dangerous move
+    // Tier 4: Dangerous — score stays low
 
-    // Eat food if safe
+    // === FOOD ===
     if (move.eating && tailReachable && canFit) {
-      score += 500_000;
-    } else if (move.eating && canFit) {
-      score += 100_000;
+      score += 500_000; // eat only when fully safe
     }
 
-    // Prefer moves closer to food (among safe moves)
+    // === PROXIMITY ===
     if (tailReachable) {
+      // Safe: prefer food proximity
       score += Math.max(0, 1000 - foodDist * 10);
     } else {
-      // When not safe, prefer MORE space over food proximity
-      score += Math.max(0, 500 - foodDist * 5);
+      // Unsafe: CHASE TAIL to unwind the body and break out
+      score += Math.max(0, 2000 - tailDist * 20);
     }
 
-    // More space is better (tiebreaker)
+    // === SPACE (tiebreaker) ===
     score += space;
 
     if (score > bestScore) {
