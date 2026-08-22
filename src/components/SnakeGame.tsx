@@ -243,15 +243,18 @@ function aiFindDirection(state: GameState): Direction {
       simSnake.push(snake[snakeLen - 1]);
     }
 
-    // Block all body segments EXCEPT the tail (tail moves away next tick)
-    // But if eating, tail stays — so block it too
+    // Block body segments for flood-fill. Skip head (simSnake[0])
+    // because that's WHERE we flood-fill from — it's not an obstacle.
+    // Also skip tail (last segment) since it moves away next tick,
+    // unless eating (tail stays).
     _blocked.fill(0);
     const blockEnd = move.eating ? simSnake.length : simSnake.length - 1;
-    for (let i = 0; i < blockEnd; i++) {
+    for (let i = 1; i < blockEnd; i++) {
       _blocked[cellIdx(simSnake[i].x, simSnake[i].y, gw)] = 1;
     }
 
     const space = floodFill(move.nx, move.ny, gw, gh);
+    // space includes the head cell itself, so safe if space >= snakeLen
     const canFit = space >= snakeLen;
 
     // BFS distance to food from new head
@@ -275,6 +278,39 @@ function aiFindDirection(state: GameState): Direction {
 
     // More space is better (tiebreaker among safe moves)
     score += space;
+
+    // 1-step lookahead: when snake is long, verify next move also has
+    // a safe option. This prevents walking into dead-end corridors.
+    if (canFit && snakeLen > 12) {
+      let hasSafeFollowUp = false;
+      // Simulate the snake after this move
+      const followSnake = simSnake;
+      const followHead = { x: move.nx, y: move.ny };
+      for (const fDir of ALL_DIRS) {
+        if (fDir === OPPOSITE[move.dir]) continue; // no reversing
+        const fnx = followHead.x + DIR_DX[fDir], fny = followHead.y + DIR_DY[fDir];
+        if (fnx < 0 || fnx >= gw || fny < 0 || fny >= gh) continue;
+        // Check collision with followSnake body (skip tail)
+        let fHit = false;
+        for (let i = 0; i < followSnake.length - 1; i++) {
+          if (followSnake[i].x === fnx && followSnake[i].y === fny) { fHit = true; break; }
+        }
+        if (fHit) continue;
+        // Flood-fill from this follow-up position
+        _blocked.fill(0);
+        const fBlockEnd = (fnx === food.x && fny === food.y) ? followSnake.length : followSnake.length - 1;
+        for (let i = 1; i < fBlockEnd; i++) {
+          _blocked[cellIdx(followSnake[i].x, followSnake[i].y, gw)] = 1;
+        }
+        const fSpace = floodFill(fnx, fny, gw, gh);
+        if (fSpace >= snakeLen) { hasSafeFollowUp = true; break; }
+      }
+      if (hasSafeFollowUp) {
+        score += 2_000_000; // strong bonus for having a safe follow-up
+      } else {
+        score -= 5_000_000; // strong penalty for dead-end corridor
+      }
+    }
 
     if (score > bestScore) {
       bestScore = score;
