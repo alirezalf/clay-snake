@@ -208,8 +208,6 @@ function aiFindDirection(state: GameState): Direction {
   const { snake, food, direction, gridWidth: gw, gridHeight: gh } = state;
   const head = snake[0];
   const snakeLen = snake.length;
-  const isEating = false; // We don't know yet; we simulate each move
-
   // Get valid moves (not walls, not into body except tail which moves away)
   const validMoves: { dir: Direction; nx: number; ny: number; eating: boolean }[] = [];
   for (const dir of ALL_DIRS) {
@@ -226,7 +224,21 @@ function aiFindDirection(state: GameState): Direction {
     validMoves.push({ dir, nx, ny, eating });
   }
 
-  if (validMoves.length === 0) return direction; // trapped
+  if (validMoves.length === 0) {
+    // Truly trapped — try ALL 4 directions including opposite,
+    // pick any that doesn't hit a wall. Last resort.
+    for (const dir of ALL_DIRS) {
+      const nx = head.x + DIR_DX[dir], ny = head.y + DIR_DY[dir];
+      if (nx >= 0 && nx < gw && ny >= 0 && ny < gh) {
+        let hit = false;
+        for (let i = 0; i < snakeLen - 1; i++) {
+          if (snake[i].x === nx && snake[i].y === ny) { hit = true; break; }
+        }
+        if (!hit) return dir;
+      }
+    }
+    return direction; // truly no escape
+  }
   if (validMoves.length === 1) return validMoves[0].dir; // forced
 
   let bestDir = validMoves[0].dir;
@@ -254,63 +266,54 @@ function aiFindDirection(state: GameState): Direction {
     }
 
     const space = floodFill(move.nx, move.ny, gw, gh);
-    // space includes the head cell itself, so safe if space >= snakeLen
     const canFit = space >= snakeLen;
+
+    // Tail reachability: can we BFS from new head to the tail?
+    // If yes, we have a loop and won't get trapped.
+    const simTail = simSnake[simSnake.length - 1];
+    const tailBlocked = new Set<string>();
+    for (let i = 1; i < simSnake.length; i++) {
+      tailBlocked.add(`${simSnake[i].x},${simSnake[i].y}`);
+    }
+    // Allow reaching the tail itself
+    tailBlocked.delete(`${simTail.x},${simTail.y}`);
+    const tailReachable = bfsPath(move.nx, move.ny, simTail.x, simTail.y, tailBlocked, gw, gh) !== null;
 
     // BFS distance to food from new head
     const foodDist = manhattanDist({ x: move.nx, y: move.ny }, food);
 
-    // Score calculation
+    // Score calculation — tail reachability is the #1 safety metric
     let score = 0;
 
-    // Safety is paramount — must have enough space
-    if (canFit) {
+    if (tailReachable && canFit) {
+      // Perfectly safe: we have space AND can reach our tail
       score += 10_000_000;
+    } else if (tailReachable) {
+      // Can reach tail but space is tight — still decent
+      score += 5_000_000;
+    } else if (canFit) {
+      // Has space but can't reach tail — risky, building walls
+      score += 1_000_000;
     }
+    // else: score stays 0 — dangerous move
 
     // Eat food if safe
-    if (move.eating && canFit) {
+    if (move.eating && tailReachable && canFit) {
       score += 500_000;
+    } else if (move.eating && canFit) {
+      score += 100_000;
     }
 
     // Prefer moves closer to food (among safe moves)
-    score += Math.max(0, 1000 - foodDist * 10);
-
-    // More space is better (tiebreaker among safe moves)
-    score += space;
-
-    // 1-step lookahead: when snake is long, verify next move also has
-    // a safe option. This prevents walking into dead-end corridors.
-    if (canFit && snakeLen > 12) {
-      let hasSafeFollowUp = false;
-      // Simulate the snake after this move
-      const followSnake = simSnake;
-      const followHead = { x: move.nx, y: move.ny };
-      for (const fDir of ALL_DIRS) {
-        if (fDir === OPPOSITE[move.dir]) continue; // no reversing
-        const fnx = followHead.x + DIR_DX[fDir], fny = followHead.y + DIR_DY[fDir];
-        if (fnx < 0 || fnx >= gw || fny < 0 || fny >= gh) continue;
-        // Check collision with followSnake body (skip tail)
-        let fHit = false;
-        for (let i = 0; i < followSnake.length - 1; i++) {
-          if (followSnake[i].x === fnx && followSnake[i].y === fny) { fHit = true; break; }
-        }
-        if (fHit) continue;
-        // Flood-fill from this follow-up position
-        _blocked.fill(0);
-        const fBlockEnd = (fnx === food.x && fny === food.y) ? followSnake.length : followSnake.length - 1;
-        for (let i = 1; i < fBlockEnd; i++) {
-          _blocked[cellIdx(followSnake[i].x, followSnake[i].y, gw)] = 1;
-        }
-        const fSpace = floodFill(fnx, fny, gw, gh);
-        if (fSpace >= snakeLen) { hasSafeFollowUp = true; break; }
-      }
-      if (hasSafeFollowUp) {
-        score += 2_000_000; // strong bonus for having a safe follow-up
-      } else {
-        score -= 5_000_000; // strong penalty for dead-end corridor
-      }
+    if (tailReachable) {
+      score += Math.max(0, 1000 - foodDist * 10);
+    } else {
+      // When not safe, prefer MORE space over food proximity
+      score += Math.max(0, 500 - foodDist * 5);
     }
+
+    // More space is better (tiebreaker)
+    score += space;
 
     if (score > bestScore) {
       bestScore = score;
