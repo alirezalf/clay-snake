@@ -46,6 +46,7 @@ interface GameState {
   level: number;
   gridWidth: number;
   gridHeight: number;
+  movesSinceFood: number;
 }
 
 function getLevel(score: number): number {
@@ -298,22 +299,38 @@ function aiFindDirection(state: GameState): Direction {
     }
     // Tier 4: Dangerous — score stays low
 
-    // === FOOD ===
-    if (move.eating && tailReachable && canFit) {
-      score += 500_000; // eat only when fully safe
+    // === FOOD + STAGNATION ===
+    const filledRatio = snakeLen / (gw * gh);
+    const msf = state.movesSinceFood || 0;
+    const isStuck = msf > Math.max(15, snakeLen);
+
+    if (move.eating) {
+      if (tailReachable && canFit) {
+        score += 500_000; // perfect: eat safely
+      } else if (isStuck && canFit) {
+        // Stuck for too long — eat even without tail reachability
+        score += 400_000;
+      } else if (filledRatio > 0.6 && canFit && tailReachable) {
+        score += 300_000; // board crowded, eat when safe
+      }
     }
 
     // === PROXIMITY ===
     if (tailReachable) {
-      // Safe: prefer food proximity
       score += Math.max(0, 1000 - foodDist * 10);
     } else {
-      // Unsafe: CHASE TAIL to unwind the body and break out
-      score += Math.max(0, 2000 - tailDist * 20);
+      // Unsafe: CHASE TAIL when not stuck, MAX SPACE when stuck
+      if (isStuck) {
+        // Stuck: maximize space to escape, ignore tail chase
+        score += space * 3;
+      } else {
+        // Not stuck yet: chase tail to reorganize
+        score += Math.max(0, 2000 - tailDist * 20);
+      }
     }
 
-    // === SPACE (tiebreaker) ===
-    score += space;
+    // === SPACE ===
+    score += space * (isStuck ? 5 : 2);
 
     if (score > bestScore) {
       bestScore = score;
@@ -378,6 +395,7 @@ export default function SnakeGame({ onExit }: Props) {
     level: 1,
     gridWidth: 30,
     gridHeight: 30,
+    movesSinceFood: 0,
   });
 
   const animFrameRef = useRef<number>(0);
@@ -435,7 +453,8 @@ export default function SnakeGame({ onExit }: Props) {
     state.isWin = false;
     state.score = 0;
     state.level = 1;
-    state.speed = getSpeed(1, 0);
+    state.speed = getSpeed(1, 1);
+    state.movesSinceFood = 0;
     setScore(0); setLevel(1);
     setIsRunning(false); setIsPaused(false); setIsGameOver(false); setIsWin(false);
     setSnakeLength(3);
@@ -647,8 +666,10 @@ export default function SnakeGame({ onExit }: Props) {
     }
 
     state.snake.unshift(head);
+    state.movesSinceFood = (state.movesSinceFood || 0) + 1;
 
     if (head.x === state.food.x && head.y === state.food.y) {
+      state.movesSinceFood = 0;
       state.score += 10;
       state.food = getRandomFood(state.snake, gw, gh);
       const newLevel = getLevel(state.score);
@@ -693,6 +714,7 @@ export default function SnakeGame({ onExit }: Props) {
     state.score = 0;
     state.level = 1;
     state.speed = getSpeed(1, 0);
+    state.movesSinceFood = 0;
     setScore(0); setLevel(1);
     setIsRunning(true); setIsPaused(false); setIsGameOver(false); setIsWin(false);
     setSnakeLength(3);
@@ -728,6 +750,7 @@ export default function SnakeGame({ onExit }: Props) {
     state.score = 0;
     state.level = 1;
     state.speed = getSpeed(1, 0);
+    state.movesSinceFood = 0;
     setIsRunning(false); setIsPaused(false); setIsGameOver(false); setIsWin(false);
     setScore(0); setLevel(1); setSnakeLength(3);
     draw();
